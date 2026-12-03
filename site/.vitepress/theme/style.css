@@ -333,3 +333,21 @@ body {
 .VPNavBarSocialLinks { display: flex !important; }
 .VPNavBarExtra .group:has(.VPSocialLinks) { display: none; }
 @media (max-width: 767px) { .VPNavBarSocialLinks { margin-right: -4px; } }
+
+/* Diagrams: ```mermaid fences drawn at build time (site/.vitepress/diagrams.mts). */
+.vp-doc .bd-figure {
+  margin: 28px auto;
+  max-width: 688px;
+}
+.vp-doc .bd-figure svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+.vp-doc .bd-figure figcaption {
+  margin-top: 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--vp-c-text-3);
+}

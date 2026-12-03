@@ -57,48 +57,57 @@ compactor deletes the objects its catalog does not list (see
 point each querier at every ingester with
 [`-tail.ingester-urls`](configuration.md#live-tail).
 
-```text
-                     ┌───────────────── one process, -roles=all ──────────────────┐
- Alloy, Promtail,    │                                                            │
- OTel Collector ────►│ ingester ──── WAL, memtable, local Parquet in -data.dir    │
-                     │    │  │                                                    │
-                     │    │  └── /internal/ingest/tail ───► querier ◄────────────┼──── Grafana,
-                     │    │                                  │  ▲                 │     LogQL, SQL
-                     │    │                                  │  │                 │
-                     │    │               compactor          │  │                 │
-                     └────┼──────────────────┼───────────────┼──┼─────────────────┘
-                          ▼                  ▼               ▼  │
-                ┌──────────────────────────────────┐  ┌─────────┴───────┐
-                │ object store: Parquet + sidecars │  │ catalog: files, │
-                │ (local dir or S3)                │  │ pipelines       │
-                └──────────────────────────────────┘  └─────────────────┘
+```mermaid
+flowchart LR
+  accTitle: The three roles and what they share
+  accDescr: Agents push to the ingester. The ingester and the compactor write the object store and the catalog; the querier reads both, gets new entries straight from the ingester for live tail, and answers Grafana. With `-roles=all` the three roles run in one process.
+  %% icon agents=agent ingester=ingest compactor=compact querier=query store=store catalog=catalog grafana=metrics
+  agents["Alloy, Promtail<br>OTel Collector"]:::ext
+  ingester["ingester<br>WAL, memtable"]:::subject
+  compactor["compactor"]
+  querier["querier"]
+  subgraph shared [shared storage]
+    store[("object store<br>Parquet + sidecars")]
+    catalog[("catalog<br>files, pipelines")]
+  end
+  grafana["Grafana<br>LogQL, SQL"]:::ext
+  agents --> ingester
+  ingester -.->|live tail| querier
+  ingester --> store
+  ingester --> catalog
+  compactor --> store
+  compactor --> catalog
+  store --> querier
+  catalog --> querier
+  querier ==> grafana
 ```
-
-The ingester and the compactor write both the object store and the catalog;
-the querier reads both.
 
 ## Ingest path
 
-```text
- POST /loki/api/v1/push, POST /v1/logs
-   │  decode (JSON, protobuf+snappy, OTLP), gzip, size and line limits
-   ▼
- ingest pipelines (per stream, from the catalog)
-   │
-   ▼
- WAL, per tenant ──► 204 (after fsync with -wal.sync=always)
-   │                 └──► live tail subscribers
-   ▼
- memtable generation, sealed by size or every -ingest.flush-interval
-   │
-   ▼
- local Parquet, one file per stream and UTC hour, committed in a manifest
-   │  -ingest.upload-min reached or -ingest.upload-max-age passed
-   ▼
- merge ──► object store: data object, then search sidecar
-   │
-   ▼
- catalog row ──► queryable
+```mermaid
+flowchart TD
+  accTitle: Ingest path
+  accDescr: A push is decoded and checked, rewritten by the ingest pipelines and appended to the tenant's WAL, which answers 204 and feeds live tail. Memtable generations become local Parquet, which is merged into an object with its search sidecar; the catalog row makes it queryable.
+  %% icon push=download pipes=pipeline wal=logs ack=check tail=live mem=stream parquet=file store=store cat=catalog q=search
+  push["push<br>/loki/api/v1/push, /v1/logs"]:::ext
+  pipes["ingest pipelines<br>per stream"]
+  wal["WAL<br>per tenant"]:::subject
+  ack["204"]:::ext
+  tail["live tail"]:::ext
+  mem["memtable<br>generation"]
+  parquet["local Parquet<br>stream and UTC hour"]
+  store[("object store<br>data, then sidecar")]
+  cat["catalog row"]
+  q["queryable"]:::ext
+  push -->|decode, limits| pipes
+  pipes --> wal
+  wal -->|fsync| ack
+  wal -.-> tail
+  wal --> mem
+  mem -->|-ingest.flush-interval| parquet
+  parquet -->|-ingest.upload-min| store
+  store --> cat
+  cat ==> q
 ```
 
 The push is decoded and checked, then the ingest pipelines may rewrite or drop
@@ -111,20 +120,21 @@ point resumes without loss or duplicate keys. See [ingest](ingest.md).
 
 ## Query path
 
-```text
- LogQL (query, query_range)
-   │  parse in Go (internal/logql)
-   ▼
- plan.Selection: tenant, stream matchers, line filters, [from, through), limit
-   │
-   ▼
- catalog: live files in the time range and stream
-   │  label summaries, search sidecars (|= only)
-   ▼
- object cache (S3) or files in place (fs)
-   │
-   ▼
- DuckDB over Parquet ──► read pipelines (if any) ──► LogQL stages in Go ──► JSON
+```mermaid
+flowchart LR
+  accTitle: Query path
+  accDescr: A LogQL query is parsed in Go into a plan.Selection. The catalog lists the live files in the time range, which the label summaries and search sidecars prune. The files come from the object cache or straight from disk, DuckDB reads them, and the read pipelines and the remaining LogQL stages run in Go before the JSON answer.
+  %% icon logql=search sel=table cat=catalog cache=download duck=store pipes=pipeline stages=code json=code
+  logql["LogQL<br>query, query_range"]:::ext
+  sel["plan.Selection<br>matchers, filters, range"]
+  cat[("catalog<br>live files")]
+  cache["object cache<br>or files in place"]
+  duck["DuckDB<br>over Parquet"]:::subject
+  pipes["read pipelines"]
+  stages["LogQL stages<br>in Go"]
+  json["JSON"]:::ext
+  logql -->|parse| sel --> cat
+  cat -->|prune| cache --> duck --> pipes --> stages ==> json
 ```
 
 LogQL compiles to an internal plan, and the plan to DuckDB SQL: the parts

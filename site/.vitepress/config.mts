@@ -16,6 +16,8 @@ import {
   sourceHref,
 } from '../../scripts/doc-links.mjs'
 import { logql } from './logql.mts'
+import { brandDiagrams } from 'brand-diagrams/markdown-it'
+import { diagramTheme } from './diagrams.mts'
 
 // The repository's Markdown is the single source of the site: VitePress reads it in place
 // (srcDir is the repository root) and the rewrites give each file a clean URL. See
@@ -113,6 +115,8 @@ export default defineConfigWithTheme<ThemeConfig>({
     // Links are written for GitHub, relative to the file. Resolve each one from the file's real
     // location: to the page's URL when the target is a page, otherwise to the file on GitHub.
     config(md) {
+      // ```mermaid fences become SVG figures in the brand (diagrams.mts); no script on the page.
+      md.use(brandDiagrams, { theme: diagramTheme })
       md.core.ruler.push('parkana-repo-links', (state) => {
         // realPath is the file's location in the repository; path is its rewritten page path.
         const file = (state.env?.realPath ?? state.env?.path) as string | undefined

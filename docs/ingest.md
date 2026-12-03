@@ -7,20 +7,23 @@ send, how Parkana names and stores it, what an acknowledgment guarantees, and
 when the data becomes queryable. Flags and their defaults are in
 [configuration](configuration.md#ingest).
 
-```text
- push / OTLP ──► decode, limits, validation ──► ingest pipelines
-                                                     │
-                                                     ▼
-                                WAL (per tenant) + memtable ──► 204
-                                                     │ every -ingest.flush-interval
-                                                     ▼
-                              local Parquet under <data.dir>/parquet
-                                                     │ -ingest.upload-min or -ingest.upload-max-age
-                                                     ▼
-                   object store: data object, then sidecar ──► catalog row
-                                                     │
-                                                     ▼
-                                           visible to queries
+```mermaid
+flowchart LR
+  accTitle: From push to query
+  accDescr: Pushes are decoded, limited and validated, then the ingest pipelines run. The WAL and memtable acknowledge with 204. Every flush interval the memtable becomes local Parquet; on the upload thresholds it goes to the object store, data object first and then sidecar, and the catalog row makes it visible to queries.
+  %% icon push=download dec=shield pipes=pipeline wal=logs pq=file obj=store cat=catalog vis=search
+  push["push / OTLP"]:::ext
+  dec["decode<br>limits, validation"]
+  pipes["ingest pipelines"]
+  wal["WAL + memtable<br>per tenant"]:::subject
+  pq["local Parquet<br>data.dir/parquet"]
+  obj[("object store<br>data, then sidecar")]
+  cat["catalog row"]
+  vis["visible to queries"]:::ext
+  push --> dec --> pipes --> wal
+  wal -->|-ingest.flush-interval| pq
+  pq -->|-ingest.upload-min| obj
+  obj --> cat ==> vis
 ```
 
 ## Push API

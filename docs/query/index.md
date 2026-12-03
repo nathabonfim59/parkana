@@ -27,26 +27,21 @@ Every request runs for the tenant in `X-Scope-OrgID`, which must be absent or
 
 ## From LogQL to DuckDB
 
-```text
- LogQL ──► parser (internal/logql) ──► plan.Selection
-                                         │ tenant, stream matchers, line filters,
-                                         │ [from, through), direction, limit
-                                         ▼
-                      catalog: live files of the tenant in the time range,
-                               of the stream the matchers force
-                                         │
-                      label summaries: drop files whose recorded label
-                                       values cannot match
-                                         │
-                      search sidecars: drop files that cannot contain
-                                       a |= needle
-                                         ▼
-                      DuckDB: read_parquet over the remaining files,
-                              filters re-checked, DISTINCT, ORDER BY, LIMIT
-                                         │
-                                         ▼
-               Go (internal/logql): parsers, label filters, formatting,
-                                    metric steps and aggregation ──► JSON
+```mermaid
+flowchart LR
+  accTitle: From LogQL to DuckDB
+  accDescr: The parser turns LogQL into a plan.Selection. The catalog, the label summaries and the search sidecars each drop files that cannot match; DuckDB reads the rest and re-checks every filter; Go runs the parsers, label filters and metric steps and writes the JSON answer.
+  %% icon logql=search parser=code sel=table catalog=catalog sums=tag side=filter duck=store go=settings json=code
+  logql["LogQL"]:::ext
+  parser["parser<br>internal/logql"]
+  sel["plan.Selection"]
+  catalog[("catalog<br>live files in range")]
+  sums["label summaries<br>drop by label"]
+  side["search sidecars<br>drop by needle"]
+  duck["DuckDB<br>read_parquet"]:::subject
+  go["Go<br>parsers, metrics"]
+  json["JSON"]:::ext
+  logql --> parser --> sel --> catalog --> sums --> side --> duck --> go ==> json
 ```
 
 DuckDB runs in the querier process with `TimeZone=UTC` and its Parquet

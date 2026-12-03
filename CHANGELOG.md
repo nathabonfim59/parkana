@@ -3,6 +3,16 @@
 All notable changes to Parkana are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Documentation
+
+- The architecture, ingest and query diagrams are Mermaid flowcharts instead
+  of ASCII art. The site draws them at build time as SVG in the Parkana brand
+  with [brand-diagrams](https://github.com/nathabonfim59/brand-diagrams),
+  vendored in `third_party/`; GitHub renders the same blocks with Mermaid.
+  Every diagram carries a description, shown as its caption.
+
 ## 1.2.1 - 2026-12-03
 
 No change to the binary, the HTTP API, storage or configuration: 1.2.1 is

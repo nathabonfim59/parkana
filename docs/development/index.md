@@ -205,7 +205,9 @@ and the Go reference of every package with gomarkdoc, pinned and run through
 - an em dash or an en dash in the prose of a hand-written page (code spans
   and code blocks are exempt);
 - a published page that is missing from [`docs/public/llms.txt`](../public/llms.txt),
-  or an `llms.txt` link to a page that does not exist.
+  or an `llms.txt` link to a page that does not exist;
+- a `mermaid` diagram that cannot be drawn: no `accTitle` or `accDescr`, an
+  unknown icon or role, or a syntax error. The error names the page and line.
 
 The Go side runs with `go test`, so `make check` covers it:
 
@@ -272,3 +274,38 @@ with relative paths, as GitHub resolves them. Add the page to
 [`docs/public/llms.txt`](../public/llms.txt) and to the sidebar in
 `site/.vitepress/config.mts`. `npm run docs:build` fails until `llms.txt`
 lists the page and every link and anchor resolves.
+
+### A diagram
+
+Write a `mermaid` code block with a flowchart. GitHub renders it with
+Mermaid; the site draws it at build time as an SVG in the Parkana brand, with
+[brand-diagrams](https://github.com/nathabonfim59/brand-diagrams) (vendored in
+`third_party/`, themed in `site/.vitepress/diagrams.mts`).
+
+````md
+```mermaid
+flowchart LR
+  accTitle: Ingest in three steps
+  accDescr: A push is decoded, appended to the WAL and uploaded as Parquet.
+  %% icon push=download wal=logs store=store
+  push["push<br>/loki/api/v1/push"]:::ext
+  wal["WAL<br>per tenant"]:::subject
+  store[("object store")]
+  push --> wal ==> store
+```
+````
+
+- `accTitle` and `accDescr` are required. The description is the caption
+  under the diagram and the SVG's description for screen readers, so write it
+  as a sentence that says what the diagram shows.
+- The second line of a label (after `<br>`) is a small mono subtitle.
+- `%% icon node=name` gives a node an icon from
+  `design/system/project/assets/Icons/` (`parkana` is the mark). It is a
+  Mermaid comment, so GitHub ignores it.
+- `:::subject` marks the one node the diagram is about (lime), `:::ext`
+  something outside Parkana (an outline), and `[(...)]` a store.
+- `==>` is the result path, `-.->` a side path, `-->|label|` a labelled edge.
+
+Diagrams are fitted to the page column: a long chain wraps into rows. The
+[brand-diagrams playground](https://nathabonfim59.github.io/brand-diagrams/)
+renders a source live.
