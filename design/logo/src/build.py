@@ -289,6 +289,15 @@ figure {{ margin:0 0 24px; }} figcaption {{ font-size:14px; color:var(--slate); 
 REPO = D.parents[1]
 
 
+def tight(svg, pad=0.3 * 100):
+    """The same SVG with its clear-space padding (0.3 of the type size on every side) cut off."""
+    import re
+    w, h = (float(v) for v in re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg).groups())
+    W, H = round(w - 2 * pad, 2), round(h - 2 * pad, 2)
+    svg = re.sub(r'width="[\d.]+" height="[\d.]+" viewBox="[^"]+"', f'width="{W:g}" height="{H:g}" viewBox="{pad:g} {pad:g} {W:g} {H:g}"', svg, count=1)
+    return svg
+
+
 def publish_site():
     """Write the brand files the docs site, the README and the Grafana plugin use. They are generated
     here, like everything in final/; never edit them by hand."""
@@ -298,6 +307,8 @@ def publish_site():
     (brand / "parkana-mark-lime.svg").write_text(svgdoc(mark_g(C["lime"]), 256, 256))
     (brand / "parkana-wordmark-light.svg").write_text(wordmark(C["ink"])[0])
     (brand / "parkana-wordmark-dark.svg").write_text(wordmark(C["paper"])[0])
+    for name, color in (("light", C["ink"]), ("dark", C["paper"])):   # the docs nav: no clear-space padding
+        (brand / f"parkana-wordmark-{name}-tight.svg").write_text(tight(wordmark(color)[0]))
     tile = brand / "parkana-icon.svg"; tile.write_text(tile_large(C["lime"], C["ink"], None))
     rsvg(tile, brand / "apple-touch-icon.png", 180, 180)
     rsvg(tile, brand / "parkana-icon-512.png", 512, 512)

@@ -126,7 +126,7 @@ body {
   font-weight: 500;
   letter-spacing: -0.01em;
 }
-.VPNavBarTitle .logo { height: 22px; margin-right: 10px; }
+.VPNavBarTitle .logo { height: 26px; }
 .VPNavBarMenuLink,
 .VPNavBarMenuGroup .text {
   font-size: 14px;

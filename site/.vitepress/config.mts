@@ -140,8 +140,9 @@ export default defineConfigWithTheme<ThemeConfig>({
     },
   },
   themeConfig: {
-    logo: { light: '/brand/parkana-mark-ink.svg', dark: '/brand/parkana-mark-lime.svg', alt: '' },
-    siteTitle: 'parkana',
+    // The wordmark, whose p is the mark, stands alone: the mark next to the word would read "p parkana".
+    logo: { light: '/brand/parkana-wordmark-light-tight.svg', dark: '/brand/parkana-wordmark-dark-tight.svg', alt: 'Parkana' },
+    siteTitle: false,
     siteOrigin: published.origin,
     nav: [
       {
