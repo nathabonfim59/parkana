@@ -153,8 +153,8 @@ it holds the backend for linux/amd64, linux/arm64, darwin/amd64,
 darwin/arm64 and windows/amd64. Download it and check it:
 
 ```sh
-base=https://github.com/nathabonfim59/parkana/releases/download/v1.2.0
-curl -fLO $base/parkana-sql-datasource-1.2.0.zip
+base=https://github.com/nathabonfim59/parkana/releases/download/v1.2.1
+curl -fLO $base/parkana-sql-datasource-1.2.1.zip
 curl -fLO $base/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```
@@ -165,7 +165,7 @@ Then install it in one of two ways and restart Grafana:
   directory:
 
   ```sh
-  grafana cli --pluginUrl ./parkana-sql-datasource-1.2.0.zip \
+  grafana cli --pluginUrl ./parkana-sql-datasource-1.2.1.zip \
     plugins install parkana-sql-datasource
   ```
 

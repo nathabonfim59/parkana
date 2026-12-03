@@ -36,7 +36,7 @@ applies and results beyond the cap are marked truncated.
 
 ## Installing
 
-Releases from Parkana 1.2.0 (unreleased) on carry this plugin as
+Releases from Parkana 1.2.0 on carry this plugin as
 `parkana-sql-datasource-<version>.zip`. Install it with
 `grafana cli --pluginUrl <zip> plugins install parkana-sql-datasource`, or
 unzip it into Grafana's plugins directory. The plugin is unsigned: list

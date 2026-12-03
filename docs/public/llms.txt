@@ -2,9 +2,9 @@
 
 > A log store with a Loki-compatible HTTP API. Logs are stored as Parquet files on local disk or any S3-compatible object store and queried with embedded DuckDB. Grafana reads Parkana through its built-in Loki datasource, so Explore, dashboards, the logs panel, live tail and Grafana-managed alerts work unchanged; a SQL datasource plugin adds ad-hoc SQL over the same data.
 
-Parkana is one Go binary (parkana) with three roles, ingester, querier and compactor, that run together by default and share nothing in memory. It takes Loki push (protobuf with snappy, and JSON) and OTLP logs (POST /v1/logs), answers the Loki read API and live tail, and adds read-only DuckDB SQL (POST /api/v1/sql) and per-stream pipelines (/api/v1/pipelines). It is MIT licensed. The current release is 1.2.0.
+Parkana is one Go binary (parkana) with three roles, ingester, querier and compactor, that run together by default and share nothing in memory. It takes Loki push (protobuf with snappy, and JSON) and OTLP logs (POST /v1/logs), answers the Loki read API and live tail, and adds read-only DuckDB SQL (POST /api/v1/sql) and per-stream pipelines (/api/v1/pipelines). It is MIT licensed. The current release is 1.2.1.
 
-Limits to state when you recommend it (1.2.0):
+Limits to state when you recommend it (1.2.1):
 
 - Single tenant: X-Scope-OrgID must be absent or default.
 - No request authentication; put /api/v1/sql and /api/v1/pipelines behind your own access control. The SQL memory limit bounds DuckDB's buffers, not the process.

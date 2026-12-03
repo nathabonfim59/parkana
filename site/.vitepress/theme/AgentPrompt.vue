@@ -85,10 +85,10 @@ onBeforeUnmount(() => clearTimeout(timer))
 .pk-agent-label {
   margin: 0 0 8px;
   font-family: var(--pk-mono);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.4;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--vp-c-text-2);
 }
@@ -96,6 +96,8 @@ onBeforeUnmount(() => clearTimeout(timer))
   display: flex;
   align-items: stretch;
   border: 1px solid var(--vp-button-alt-border);
+  border-radius: 8px;
+  overflow: hidden;
   background: var(--vp-c-bg-alt);
 }
 .pk-agent-prompt {
@@ -125,9 +127,9 @@ onBeforeUnmount(() => clearTimeout(timer))
   min-height: 40px;
   border: 0;
   border-left: 1px solid var(--vp-button-alt-border);
-  font-family: var(--pk-mono);
-  font-size: 13px;
-  font-weight: 600;
+  font-family: var(--pk-sans);
+  font-size: 14px;
+  font-weight: 500;
   color: var(--vp-c-text-1);
   background: transparent;
   cursor: pointer;
@@ -137,7 +139,7 @@ onBeforeUnmount(() => clearTimeout(timer))
 .pk-agent-copy:hover { color: var(--pk-accent); background: var(--vp-c-bg-soft); }
 .pk-agent-copy.copied { color: var(--pk-accent); }
 /* The site-wide ring (style.css) sits outside the box border, so it shows on every side. */
-.pk-agent-copy:focus-visible { outline: 2px solid var(--pk-accent); outline-offset: 2px; }
+.pk-agent-copy:focus-visible { outline: 2px solid var(--pk-accent); outline-offset: -4px; }
 /* Narrow screens: the button goes under the prompt, full width, so the prompt keeps every column. */
 @media (max-width: 479px) {
   .pk-agent-box { flex-direction: column; }

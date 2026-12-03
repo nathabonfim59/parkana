@@ -1,0 +1,13 @@
+<!-- @dsCard height=300 -->
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0}.ground{position:relative;width:960px;height:300px;background:var(--bg);overflow:hidden}.ground svg{position:absolute;inset:0}.raised{fill:var(--bg-raised)} .brand{fill:var(--brand)} .moss{fill:var(--palette-moss)} .ln{fill:var(--line)}.mk{stroke:var(--mark)}.name{position:absolute;left:48px;bottom:68px;font:500 112px/.92 var(--font-sans);letter-spacing:-.02em;color:var(--text);margin:0}.tag{position:absolute;left:52px;bottom:40px;font:450 13px/18px var(--font-mono);color:var(--text-muted);margin:0;max-width:420px}</style></head><body><div class="ground"><svg viewBox="0 0 960 300" width="960" height="300" aria-hidden="true">
+<!-- blocks: brand 220x236 at the right edge, bg-raised 260x300 behind the lines, moss 220x64 under brand; tokens brand, bg-raised, palette-moss, on-brand
+     arrangement: one tall slab bleeding off the right edge with a strip under it, the lines field to its left, all right of x = 480
+     pattern: log lines (the row "a literal motif"): Parkana's pattern is rows of rounded log bars with the mark as one row, because the product stores lines
+     scales: bar 24 = space-6, gap 12 = space-3, bar radius = radius-full (12, half the short side), slab corners square -->
+<rect class="raised" x="480" y="0" width="260" height="300"/>
+<rect class="brand" x="740" y="0" width="220" height="236"/>
+<rect class="moss" x="740" y="236" width="220" height="64"/>
+<rect class="ln" x="520" y="6" width="380" height="24" rx="12"/><rect class="ln" x="520" y="42" width="260" height="24" rx="12"/><rect class="ln" x="520" y="222" width="330" height="24" rx="12"/><rect class="ln" x="520" y="258" width="220" height="24" rx="12"/>
+<path transform="translate(532 90)" d="M0 122.4 V20.4 A20.4 20.4 0 0 1 20.4 0 H109.2 A20.4 20.4 0 0 1 129.6 20.4 V51.6 A20.4 20.4 0 0 1 109.2 72 H54 A18 18 0 0 1 54 36 H77.04" class="mk" stroke-width="24" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg><h1 class="name">Parkana</h1><p class="tag">Logs in Parquet, read through the Loki API.</p></div></body></html>

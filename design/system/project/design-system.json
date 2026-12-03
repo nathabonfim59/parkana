@@ -1,0 +1,481 @@
+{
+ "v": 3,
+ "layout": "files",
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-03T19:10:13Z"
+ },
+ "title": "Parkana design system",
+ "namespace": "Parkana",
+ "libraries": [],
+ "sections": {},
+ "groups": [
+  "Logos",
+  "Icons",
+  "Banners"
+ ],
+ "assetGroups": {
+  "Logos": {
+   "name": "Logos",
+   "tile": "l",
+   "order": [
+    "parkana-lockup-dark.svg",
+    "parkana-lockup-light.svg",
+    "parkana-mark-ink.svg",
+    "parkana-mark-lime.svg",
+    "parkana-wordmark-dark.svg",
+    "parkana-wordmark-light.svg",
+    "parkana-tile-brand.svg",
+    "parkana-tile-dark.svg",
+    "parkana-tile-light.svg",
+    "favicon.svg",
+    "parkana-tile-brand-512.png"
+   ],
+   "files": {
+    "parkana-lockup-dark.svg": {
+     "name": "parkana-lockup-dark.svg",
+     "blob": "a92673da13d731f3ab4f1c6b2151198f",
+     "size": 7300,
+     "type": "image/svg+xml"
+    },
+    "parkana-lockup-light.svg": {
+     "name": "parkana-lockup-light.svg",
+     "blob": "b323f4afb8e1e49df0c800775b29d1f9",
+     "size": 7300,
+     "type": "image/svg+xml"
+    },
+    "parkana-mark-ink.svg": {
+     "name": "parkana-mark-ink.svg",
+     "blob": "000f9eae8f658b1843ecd7e5ca6d791e",
+     "size": 447,
+     "type": "image/svg+xml"
+    },
+    "parkana-mark-lime.svg": {
+     "name": "parkana-mark-lime.svg",
+     "blob": "eb58b0365d6459261c1c9190aa58d0a0",
+     "size": 447,
+     "type": "image/svg+xml"
+    },
+    "parkana-wordmark-dark.svg": {
+     "name": "parkana-wordmark-dark.svg",
+     "blob": "f3e125bd6f989f94cbc167a7200724e4",
+     "size": 4303,
+     "type": "image/svg+xml"
+    },
+    "parkana-wordmark-light.svg": {
+     "name": "parkana-wordmark-light.svg",
+     "blob": "5b889b5e9d255c7eb06fab47abf82463",
+     "size": 4303,
+     "type": "image/svg+xml"
+    },
+    "parkana-tile-brand.svg": {
+     "name": "parkana-tile-brand.svg",
+     "blob": "9ae010c87b044c3593de9f8ecc3c7116",
+     "size": 487,
+     "type": "image/svg+xml"
+    },
+    "parkana-tile-dark.svg": {
+     "name": "parkana-tile-dark.svg",
+     "blob": "288cc8770c4539d71a50877de4155656",
+     "size": 574,
+     "type": "image/svg+xml"
+    },
+    "parkana-tile-light.svg": {
+     "name": "parkana-tile-light.svg",
+     "blob": "c27bc4d1b7ca0f4fd1e875c9e0ba0075",
+     "size": 574,
+     "type": "image/svg+xml"
+    },
+    "favicon.svg": {
+     "name": "favicon.svg",
+     "blob": "e5317d4c7d7a14f29f0ce4409acd7850",
+     "size": 385,
+     "type": "image/svg+xml"
+    },
+    "parkana-tile-brand-512.png": {
+     "name": "parkana-tile-brand-512.png",
+     "blob": "13ef37c3d4e584c7f32eec28737a9575",
+     "size": 13084,
+     "type": "image/png"
+    }
+   }
+  },
+  "Banners": {
+   "name": "Banners",
+   "tile": "l",
+   "order": [
+    "social-ledger.png",
+    "social-slab.png",
+    "social-light.png",
+    "social-paper.png",
+    "readme-dark.svg",
+    "readme-light.svg",
+    "release.svg",
+    "hero-dark.svg",
+    "hero-light.svg"
+   ],
+   "files": {
+    "social-ledger.png": {
+     "name": "social-ledger.png",
+     "blob": "4f5d973fcaf39c5bebb850dfed492349",
+     "size": 29243,
+     "type": "image/png"
+    },
+    "social-slab.png": {
+     "name": "social-slab.png",
+     "blob": "1569a4644ff612b217f0de7c992bbad7",
+     "size": 28225,
+     "type": "image/png"
+    },
+    "social-light.png": {
+     "name": "social-light.png",
+     "blob": "437dbd1d61563f609cfbaf8fcb676b65",
+     "size": 29238,
+     "type": "image/png"
+    },
+    "social-paper.png": {
+     "name": "social-paper.png",
+     "blob": "50e6b265d3662632d4be31f1b3d4435e",
+     "size": 27482,
+     "type": "image/png"
+    },
+    "readme-dark.svg": {
+     "name": "readme-dark.svg",
+     "blob": "792dc936a24c1e966062f3bc758d679f",
+     "size": 44394,
+     "type": "image/svg+xml"
+    },
+    "readme-light.svg": {
+     "name": "readme-light.svg",
+     "blob": "bc92d6474100504d85d3bd53df671955",
+     "size": 44394,
+     "type": "image/svg+xml"
+    },
+    "release.svg": {
+     "name": "release.svg",
+     "blob": "15325dd44f47308a253edc5412012c80",
+     "size": 67027,
+     "type": "image/svg+xml"
+    },
+    "hero-dark.svg": {
+     "name": "hero-dark.svg",
+     "blob": "4598bcb940ea73cb29144211e726d2db",
+     "size": 1384,
+     "type": "image/svg+xml"
+    },
+    "hero-light.svg": {
+     "name": "hero-light.svg",
+     "blob": "5dd9aca62c0e73d333d7c2d46176df83",
+     "size": 1384,
+     "type": "image/svg+xml"
+    }
+   }
+  },
+  "Icons": {
+   "name": "Icons",
+   "tile": "s",
+   "order": [
+    "parkana.svg",
+    "agent.svg",
+    "alert.svg",
+    "arrow-right.svg",
+    "calendar.svg",
+    "catalog.svg",
+    "check.svg",
+    "chevron.svg",
+    "close.svg",
+    "code.svg",
+    "compact.svg",
+    "copy.svg",
+    "dashboard.svg",
+    "download.svg",
+    "error.svg",
+    "external.svg",
+    "file.svg",
+    "filter.svg",
+    "info.svg",
+    "ingest.svg",
+    "link.svg",
+    "live.svg",
+    "logs.svg",
+    "menu.svg",
+    "metrics.svg",
+    "node.svg",
+    "pipeline.svg",
+    "plus.svg",
+    "query.svg",
+    "redact.svg",
+    "retention.svg",
+    "search.svg",
+    "settings.svg",
+    "shield.svg",
+    "store.svg",
+    "stream.svg",
+    "table.svg",
+    "tag.svg",
+    "tenant.svg",
+    "terminal.svg",
+    "warning.svg"
+   ],
+   "files": {
+    "agent.svg": {
+     "name": "agent.svg",
+     "blob": "0e17792431e0d8f684c91d3a26953b5c",
+     "size": 276,
+     "type": "image/svg+xml"
+    },
+    "alert.svg": {
+     "name": "alert.svg",
+     "blob": "ae8b1203fb050013880034d4e78a5fbc",
+     "size": 236,
+     "type": "image/svg+xml"
+    },
+    "arrow-right.svg": {
+     "name": "arrow-right.svg",
+     "blob": "3c18cd0298c6056aa00344b01619f9f7",
+     "size": 217,
+     "type": "image/svg+xml"
+    },
+    "calendar.svg": {
+     "name": "calendar.svg",
+     "blob": "3ee098edc4294c9ab527e1379cd16215",
+     "size": 290,
+     "type": "image/svg+xml"
+    },
+    "catalog.svg": {
+     "name": "catalog.svg",
+     "blob": "cc748f7064d31ca72d2e1d15d288eb9a",
+     "size": 242,
+     "type": "image/svg+xml"
+    },
+    "check.svg": {
+     "name": "check.svg",
+     "blob": "0e1c01f8071c6e7af5492557183a4d40",
+     "size": 215,
+     "type": "image/svg+xml"
+    },
+    "chevron.svg": {
+     "name": "chevron.svg",
+     "blob": "de7f9ad884a382de6494c617abd87315",
+     "size": 207,
+     "type": "image/svg+xml"
+    },
+    "close.svg": {
+     "name": "close.svg",
+     "blob": "d7010020e0e20ebb0ba6658f7fbbbc08",
+     "size": 216,
+     "type": "image/svg+xml"
+    },
+    "code.svg": {
+     "name": "code.svg",
+     "blob": "fe632ef289c864860fb0adf9c9328133",
+     "size": 222,
+     "type": "image/svg+xml"
+    },
+    "compact.svg": {
+     "name": "compact.svg",
+     "blob": "988d26f4b9b73f91d2d5674d1a63283b",
+     "size": 235,
+     "type": "image/svg+xml"
+    },
+    "copy.svg": {
+     "name": "copy.svg",
+     "blob": "eface090cb2cb17b2d81d1e834c83b99",
+     "size": 292,
+     "type": "image/svg+xml"
+    },
+    "dashboard.svg": {
+     "name": "dashboard.svg",
+     "blob": "e85ac6fcdfeb33315fd9b008743bca3a",
+     "size": 482,
+     "type": "image/svg+xml"
+    },
+    "download.svg": {
+     "name": "download.svg",
+     "blob": "03341c940a0d18afef3314b224423cc1",
+     "size": 259,
+     "type": "image/svg+xml"
+    },
+    "error.svg": {
+     "name": "error.svg",
+     "blob": "9effe11089efd9da5c93e5b7544d2fbd",
+     "size": 251,
+     "type": "image/svg+xml"
+    },
+    "external.svg": {
+     "name": "external.svg",
+     "blob": "04850cbc2fbbbc49c541f53de1b3aa8b",
+     "size": 272,
+     "type": "image/svg+xml"
+    },
+    "file.svg": {
+     "name": "file.svg",
+     "blob": "148afee24f4a109a0dd3c397286c5edc",
+     "size": 279,
+     "type": "image/svg+xml"
+    },
+    "filter.svg": {
+     "name": "filter.svg",
+     "blob": "8f51bcfb351e9f101b2adaf222dd28c3",
+     "size": 218,
+     "type": "image/svg+xml"
+    },
+    "info.svg": {
+     "name": "info.svg",
+     "blob": "6829ef3a5ad646132024aeabe07e18e6",
+     "size": 303,
+     "type": "image/svg+xml"
+    },
+    "ingest.svg": {
+     "name": "ingest.svg",
+     "blob": "87aa2444b198ba494d63f90c2f756b68",
+     "size": 269,
+     "type": "image/svg+xml"
+    },
+    "link.svg": {
+     "name": "link.svg",
+     "blob": "32c5e83e09c77dee57f6debffb33a899",
+     "size": 294,
+     "type": "image/svg+xml"
+    },
+    "live.svg": {
+     "name": "live.svg",
+     "blob": "b4b8f7b702e23a482dab5b636efdfc7c",
+     "size": 281,
+     "type": "image/svg+xml"
+    },
+    "logs.svg": {
+     "name": "logs.svg",
+     "blob": "d6ed20e85d43257d95d7b515dd677857",
+     "size": 219,
+     "type": "image/svg+xml"
+    },
+    "menu.svg": {
+     "name": "menu.svg",
+     "blob": "f5c1768364385416bb971e6411cd4f90",
+     "size": 220,
+     "type": "image/svg+xml"
+    },
+    "metrics.svg": {
+     "name": "metrics.svg",
+     "blob": "69fc6898cc86b8a733e6ac42a2fe038f",
+     "size": 223,
+     "type": "image/svg+xml"
+    },
+    "node.svg": {
+     "name": "node.svg",
+     "blob": "24667ef221fe815cee73879ad7c23756",
+     "size": 463,
+     "type": "image/svg+xml"
+    },
+    "parkana.svg": {
+     "name": "parkana.svg",
+     "blob": "fb265e598de4777d51d8d4568d0ed229",
+     "size": 356,
+     "type": "image/svg+xml"
+    },
+    "pipeline.svg": {
+     "name": "pipeline.svg",
+     "blob": "8d1a1b8c8ac7e9688d47a6d2e7de8f55",
+     "size": 248,
+     "type": "image/svg+xml"
+    },
+    "plus.svg": {
+     "name": "plus.svg",
+     "blob": "0c3ab8e074ebb60075a662db5a385c70",
+     "size": 212,
+     "type": "image/svg+xml"
+    },
+    "query.svg": {
+     "name": "query.svg",
+     "blob": "7c09164763f6d705d0f49d88b5a1b478",
+     "size": 268,
+     "type": "image/svg+xml"
+    },
+    "redact.svg": {
+     "name": "redact.svg",
+     "blob": "0c388abbcda4f849b8d5569517222dcc",
+     "size": 300,
+     "type": "image/svg+xml"
+    },
+    "retention.svg": {
+     "name": "retention.svg",
+     "blob": "dc838d0a48cc8843620518be3e90b8b8",
+     "size": 246,
+     "type": "image/svg+xml"
+    },
+    "search.svg": {
+     "name": "search.svg",
+     "blob": "11e308c0553a965b0ce2a6a3f6bfdd4f",
+     "size": 258,
+     "type": "image/svg+xml"
+    },
+    "settings.svg": {
+     "name": "settings.svg",
+     "blob": "dec68d767ab15927c036f20be5e149bf",
+     "size": 316,
+     "type": "image/svg+xml"
+    },
+    "shield.svg": {
+     "name": "shield.svg",
+     "blob": "0c0a0312358b6558639602eaef08d6cc",
+     "size": 235,
+     "type": "image/svg+xml"
+    },
+    "store.svg": {
+     "name": "store.svg",
+     "blob": "7662997339639a4f2f49d13d4af737c9",
+     "size": 315,
+     "type": "image/svg+xml"
+    },
+    "stream.svg": {
+     "name": "stream.svg",
+     "blob": "c9d85fa841a71a4152a7bb1e9505805d",
+     "size": 242,
+     "type": "image/svg+xml"
+    },
+    "table.svg": {
+     "name": "table.svg",
+     "blob": "1745ad1eb58f9788846b6600aa5a6961",
+     "size": 285,
+     "type": "image/svg+xml"
+    },
+    "tag.svg": {
+     "name": "tag.svg",
+     "blob": "9478e5c5d03cca8798ba706ceef67800",
+     "size": 278,
+     "type": "image/svg+xml"
+    },
+    "tenant.svg": {
+     "name": "tenant.svg",
+     "blob": "1efe69527710293e81240769ae91277d",
+     "size": 256,
+     "type": "image/svg+xml"
+    },
+    "terminal.svg": {
+     "name": "terminal.svg",
+     "blob": "1ff6245b0c4daff0d7d5ad97541b0e1f",
+     "size": 288,
+     "type": "image/svg+xml"
+    },
+    "warning.svg": {
+     "name": "warning.svg",
+     "blob": "0292f55f9499c07958cc4e87c9c719db",
+     "size": 344,
+     "type": "image/svg+xml"
+    }
+   }
+  }
+ },
+ "blobs": {},
+ "docs": {
+  "readme": "project/README.md",
+  "sections": []
+ },
+ "lastChange": {
+  "by": "nathabonfim59",
+  "at": "2026-12-03T19:10:13Z",
+  "via": "Claude Code",
+  "note": "First version: heavy square mark, tokens, 41 icons, banners, 11 components."
+ }
+}

@@ -77,11 +77,11 @@ The Postgres catalog for several machines needs 1.2.0 or later.
 ```sh
 mkdir -p ~/parkana-install
 cd ~/parkana-install
-base=https://github.com/nathabonfim59/parkana/releases/download/v1.2.0
+base=https://github.com/nathabonfim59/parkana/releases/download/v1.2.1
 curl -fLO $base/SHA256SUMS
-curl -fLO $base/parkana_1.2.0-1_amd64.deb             # Debian, Ubuntu
-curl -fLO $base/parkana-1.2.0-1.x86_64.rpm            # RHEL, Rocky, Alma, Fedora
-curl -fLO $base/parkana-v1.2.0-linux-amd64.tar.gz     # tarball
+curl -fLO $base/parkana_1.2.1-1_amd64.deb             # Debian, Ubuntu
+curl -fLO $base/parkana-1.2.1-1.x86_64.rpm            # RHEL, Rocky, Alma, Fedora
+curl -fLO $base/parkana-v1.2.1-linux-amd64.tar.gz     # tarball
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
@@ -93,8 +93,8 @@ stop if one does not.
 Package, after the user approves `sudo`:
 
 ```sh
-sudo apt install ./parkana_1.2.0-1_amd64.deb     # Debian, Ubuntu
-sudo dnf install ./parkana-1.2.0-1.x86_64.rpm    # RHEL, Rocky, Alma, Fedora
+sudo apt install ./parkana_1.2.1-1_amd64.deb     # Debian, Ubuntu
+sudo dnf install ./parkana-1.2.1-1.x86_64.rpm    # RHEL, Rocky, Alma, Fedora
 ```
 
 The package creates the `parkana` user, `/var/lib/parkana`,
@@ -103,8 +103,8 @@ The package creates the `parkana` user, `/var/lib/parkana`,
 Tarball:
 
 ```sh
-tar xzf parkana-v1.2.0-linux-amd64.tar.gz
-./parkana-v1.2.0-linux-amd64/parkana -help | head -5
+tar xzf parkana-v1.2.1-linux-amd64.tar.gz
+./parkana-v1.2.1-linux-amd64/parkana -help | head -5
 ```
 
 ### 5. Configure
@@ -146,7 +146,7 @@ systemctl status parkana --no-pager
 Tarball, in the foreground or under the user's own supervisor:
 
 ```sh
-./parkana-v1.2.0-linux-amd64/parkana -data.dir ~/parkana-data
+./parkana-v1.2.1-linux-amd64/parkana -data.dir ~/parkana-data
 ```
 
 Wait for ready. `/ready` answers 503 while Parkana starts (WAL replay can

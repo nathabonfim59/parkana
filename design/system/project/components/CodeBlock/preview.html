@@ -1,0 +1,8 @@
+<!-- @dsCard group="Data" height=230 subtitle="Block with header and copy; inline code" -->
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:var(--bg)} .wrap{padding:24px;display:flex;flex-wrap:wrap;gap:16px;align-items:center}</style></head><body class="pk">
+<div style="padding:20px;display:grid;gap:12px">
+  <div class="pk-code"><div class="pk-code__head"><span>LogQL</span><button class="pk-btn pk-btn--ghost pk-btn--sm"><span class="pk-ico" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z M16 4H6a2 2 0 0 0-2 2v10"/></svg></span>Copy</button></div>
+  <pre><span class="k">sum by</span> (app) (<span class="k">count_over_time</span>({env=<span class="s">"prod"</span>} |= <span class="s">"timeout"</span> [<span class="n">5m</span>]))  <span class="c"># per app</span></pre></div>
+  <p style="margin:0;font:400 14px/22px var(--font-sans)">Set the bucket with <code class="pk-icode">-storage.s3.bucket</code> or <code class="pk-icode">PARKANA_STORAGE_S3_BUCKET</code>.</p>
+</div></body></html>

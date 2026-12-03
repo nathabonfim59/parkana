@@ -3,6 +3,26 @@
 All notable changes to Parkana are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.2.1 - 2026-12-03
+
+No change to the binary, the HTTP API, storage or configuration: 1.2.1 is
+1.2.0 with a new visual identity.
+
+### Identity
+
+- New logo: one line that drops as the stem of a p, folds back and stops
+  short inside its own bowl, like a log line still being written. It ships
+  as the favicon, the app tile and the Grafana SQL datasource plugin logo,
+  with light and dark wordmarks in `docs/public/brand/`.
+- The documentation site uses the new palette (ink, paper and signal lime)
+  and type (Outfit for text, Red Hat Mono for code and labels), with the
+  mark in the nav bar and a hero image on the home page. The README has a
+  light and a dark header.
+- The sources are in `design/`: `design/logo` generates the mark, the
+  wordmark and every exported file from code, and `design/system` holds the
+  design system (colour tokens checked for contrast in both themes, the type
+  scale, 41 icons on the mark's grid, banners and component guidelines).
+
 ## 1.2.0 - 2026-11-26
 
 ### Ingest

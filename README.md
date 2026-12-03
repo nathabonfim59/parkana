@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/brand/readme-dark.svg">
+  <img alt="parkana: logs in Parquet, read through the Loki API" src="docs/public/brand/readme-light.svg" width="100%">
+</picture>
+
 # Parkana
 
 Parkana is a log store with a Loki-compatible HTTP API. Logs are stored as
@@ -7,7 +12,7 @@ Explore, dashboards, the logs panel, live tail and Grafana-managed alerts work
 unchanged,
 and a SQL datasource plugin adds ad-hoc SQL over the same data.
 
-Current release: **1.2.0**. See the [changelog](CHANGELOG.md).
+Current release: **1.2.1**. See the [changelog](CHANGELOG.md).
 
 ## Features
 
@@ -24,11 +29,11 @@ Current release: **1.2.0**. See the [changelog](CHANGELOG.md).
 
 Release packages for x86-64 Linux with glibc 2.34 or newer (Debian 12,
 Ubuntu 22.04 and later, RHEL/Rocky/Alma 9, Fedora), from the
-[1.2.0 release](https://github.com/nathabonfim59/parkana/releases/tag/v1.2.0):
+[1.2.1 release](https://github.com/nathabonfim59/parkana/releases/tag/v1.2.1):
 
 ```sh
-sudo apt install ./parkana_1.2.0-1_amd64.deb      # Debian, Ubuntu
-sudo dnf install ./parkana-1.2.0-1.x86_64.rpm     # RHEL, Rocky, Alma, Fedora
+sudo apt install ./parkana_1.2.1-1_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./parkana-1.2.1-1.x86_64.rpm     # RHEL, Rocky, Alma, Fedora
 sudoedit /etc/parkana/parkana.env                 # storage, retention, ...
 sudo systemctl enable --now parkana
 ```
@@ -54,7 +59,7 @@ same pages are in [`docs/`](docs/):
 - [Benchmarks](docs/benchmarks.md): Parkana against Loki for ingest, search latency and storage
 - [Architecture](docs/architecture.md) and [PLAN.md](PLAN.md): how it works and the recorded decisions
 
-## Limits in 1.2.0
+## Limits in 1.2.1
 
 - Single tenant: `X-Scope-OrgID` must be absent or `default`.
 - No request authentication; put `/api/v1/sql` and `/api/v1/pipelines` behind

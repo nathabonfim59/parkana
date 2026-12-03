@@ -1,8 +1,8 @@
 import DefaultTheme from 'vitepress/theme'
 import type { Theme } from 'vitepress'
 import { h } from 'vue'
-import '@fontsource-variable/inter'
-import '@fontsource-variable/jetbrains-mono'
+import '@fontsource-variable/outfit'
+import '@fontsource-variable/red-hat-mono'
 import './style.css'
 import AgentPrompt from './AgentPrompt.vue'
 

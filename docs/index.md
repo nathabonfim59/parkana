@@ -3,6 +3,10 @@ layout: home
 hero:
   name: Parkana
   text: Logs in Parquet, read through the Loki API
+  image:
+    light: /brand/hero-light.svg
+    dark: /brand/hero-dark.svg
+    alt: ''
   tagline: A log store with a Loki-compatible HTTP API. Logs are stored as Parquet files on local disk or any S3-compatible object store and queried with embedded DuckDB. Grafana reads Parkana through its built-in Loki datasource.
   actions:
     - theme: brand
