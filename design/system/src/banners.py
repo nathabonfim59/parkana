@@ -15,7 +15,7 @@ from palette import PALETTE
 C = {k: v[0] for k, v in PALETTE.items()}
 HEAVY = SQB.SQ["heavy"]
 OUTFIT = "outfit/Outfit[wght].ttf"; MONO = "redhatmono/RedHatMono[wght].ttf"
-TAG = "Logs in Parquet, read through the Loki API"
+TAG = "Logs as Parquet, on any object store"
 
 def doc(body, w, h, bg):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'

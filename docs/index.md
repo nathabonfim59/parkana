@@ -2,7 +2,7 @@
 layout: home
 hero:
   name: Parkana
-  text: Logs in Parquet, read through the Loki API
+  text: Logs as Parquet, on any object store
   image:
     light: /brand/hero-light.svg
     dark: /brand/hero-dark.svg

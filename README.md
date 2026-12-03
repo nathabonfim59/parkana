@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/public/brand/readme-dark.svg">
-  <img alt="parkana: logs in Parquet, read through the Loki API" src="docs/public/brand/readme-light.svg" width="100%">
+  <img alt="parkana: logs as Parquet, on any object store" src="docs/public/brand/readme-light.svg" width="100%">
 </picture>
 
 # Parkana
@@ -75,3 +75,6 @@ same pages are in [`docs/`](docs/):
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+Loki and Grafana are trademarks of Grafana Labs. Parkana is not affiliated
+with or endorsed by Grafana Labs.

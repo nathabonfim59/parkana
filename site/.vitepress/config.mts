@@ -248,6 +248,9 @@ export default defineConfigWithTheme<ThemeConfig>({
     },
     search: { provider: 'local' },
     outline: { label: 'Contents', level: [2, 3] },
-    footer: { message: 'Released under the MIT License.' },
+    footer: {
+      message: 'Released under the MIT License.',
+      copyright: 'Loki and Grafana are trademarks of Grafana Labs. Parkana is not affiliated with or endorsed by Grafana Labs.',
+    },
   },
 })

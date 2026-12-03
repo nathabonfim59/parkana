@@ -1,7 +1,7 @@
 """Prose of the Parkana design system: the brand book (README.md), asset group notes, component guidelines."""
 
 README = """Parkana is a log store: logs go in as lines, land as Parquet files on object storage, and come back through
-the Loki API. The identity says that and nothing else. One mark (a single line that folds back into a p), one
+a Loki-compatible API. The identity says that and nothing else. One mark (a single line that folds back into a p), one
 signal colour (lime) on ink or paper, one ornament (log lines). Build every page, banner and screen from the
 tokens and assets here; do not draw new marks or pick new colours.
 
@@ -18,7 +18,9 @@ Parkana's voice is the voice of its docs: plain words, whole sentences, active v
 - Examples use documentation addresses (`203.0.113.0/24`, `example.com`) and placeholder secrets.
 - Write the name "Parkana" in prose. The wordmark is lowercase `parkana`; do not type the lowercase form in running text.
 
-Real copy to imitate: "Logs in Parquet, read through the Loki API." "Grafana reads Parkana through its built-in Loki datasource, so Explore, dashboards, live tail and alerts work unchanged."
+- Name other projects only to state a fact about Parkana: "a Loki-compatible HTTP API", "Grafana's built-in Loki datasource". Never put another project's name in a headline, a tagline, a banner or the logo. Loki and Grafana are trademarks of Grafana Labs; Parkana is not affiliated with Grafana Labs.
+
+Real copy to imitate: "Logs as Parquet, on any object store." "A log store with a Loki-compatible HTTP API." "Grafana reads Parkana through its built-in Loki datasource, so Explore, dashboards, live tail and alerts work unchanged."
 
 ## Logo
 

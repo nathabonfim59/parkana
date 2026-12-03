@@ -378,7 +378,7 @@ def cover():
            ".name{position:absolute;left:48px;bottom:68px;font:500 112px/.92 var(--font-sans);letter-spacing:-.02em;color:var(--text);margin:0}"
            ".tag{position:absolute;left:52px;bottom:40px;font:450 13px/18px var(--font-mono);color:var(--text-muted);margin:0;max-width:420px}")
     html = (f'<!-- @dsCard height=300 -->\n<!DOCTYPE html>\n<html><head><meta charset="utf-8"><style>html,body{{margin:0}}{css}</style></head>'
-            f'<body><div class="ground">{svg}<h1 class="name">Parkana</h1><p class="tag">Logs in Parquet, read through the Loki API.</p></div></body></html>\n')
+            f'<body><div class="ground">{svg}<h1 class="name">Parkana</h1><p class="tag">Logs as Parquet, on any object store.</p></div></body></html>\n')
     write("components/Cover/preview.html", html)
 
 
