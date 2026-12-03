@@ -117,8 +117,8 @@
    "files": {
     "social-ledger.png": {
      "name": "social-ledger.png",
-     "blob": "4f5d973fcaf39c5bebb850dfed492349",
-     "size": 29243,
+     "blob": "383cec451fb571e288425b7a8f2ffb9c",
+     "size": 29055,
      "type": "image/png"
     },
     "social-slab.png": {
@@ -129,8 +129,8 @@
     },
     "social-light.png": {
      "name": "social-light.png",
-     "blob": "437dbd1d61563f609cfbaf8fcb676b65",
-     "size": 29238,
+     "blob": "5fc6e410d6881752dc35dd669feae5eb",
+     "size": 29039,
      "type": "image/png"
     },
     "social-paper.png": {
@@ -141,32 +141,32 @@
     },
     "readme-dark.svg": {
      "name": "readme-dark.svg",
-     "blob": "792dc936a24c1e966062f3bc758d679f",
-     "size": 44394,
+     "blob": "36c7bae9b4901322a84c2ebeb5b19be4",
+     "size": 44285,
      "type": "image/svg+xml"
     },
     "readme-light.svg": {
      "name": "readme-light.svg",
-     "blob": "bc92d6474100504d85d3bd53df671955",
-     "size": 44394,
+     "blob": "ee58c9de164ecef1eb7d37990dc29757",
+     "size": 44285,
      "type": "image/svg+xml"
     },
     "release.svg": {
      "name": "release.svg",
-     "blob": "15325dd44f47308a253edc5412012c80",
-     "size": 67027,
+     "blob": "1e9bc6406f1b3d559b866fae15adda91",
+     "size": 65762,
      "type": "image/svg+xml"
     },
     "hero-dark.svg": {
      "name": "hero-dark.svg",
-     "blob": "4598bcb940ea73cb29144211e726d2db",
-     "size": 1384,
+     "blob": "1ee922559357ae3c2618907be750f49b",
+     "size": 887,
      "type": "image/svg+xml"
     },
     "hero-light.svg": {
      "name": "hero-light.svg",
-     "blob": "5dd9aca62c0e73d333d7c2d46176df83",
-     "size": 1384,
+     "blob": "a1d460ea678ed73373befdc9eb0855f1",
+     "size": 887,
      "type": "image/svg+xml"
     }
    }
@@ -474,8 +474,8 @@
  },
  "lastChange": {
   "by": "nathabonfim59",
-  "at": "2026-12-03T19:10:13Z",
+  "at": "2026-12-03T19:51:28Z",
   "via": "Claude Code",
-  "note": "First version: heavy square mark, tokens, 41 icons, banners, 11 components."
+  "note": "The mark takes five rows in every log-line field; the hero is whole lines on a transparent ground; the release card says 1.2.1."
  }
 }
