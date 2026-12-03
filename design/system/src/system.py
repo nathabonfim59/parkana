@@ -1,5 +1,5 @@
 """Build design/system/project/: the Parkana design system as files (tokens, fonts, README, component
-previews, assets). Source of truth for the published design-system artifact.
+previews, assets). The source of the design system.
 
 Run with the venv Python (fontTools + brotli): python3 src/system.py
 """

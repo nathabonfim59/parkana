@@ -1,2 +1,4 @@
 rounds/
 __pycache__/
+# The published copy's index (asset-store ids); kept locally, not in the repository.
+project/design-system.json
