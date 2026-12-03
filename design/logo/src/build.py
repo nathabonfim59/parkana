@@ -289,13 +289,16 @@ figure {{ margin:0 0 24px; }} figcaption {{ font-size:14px; color:var(--slate); 
 REPO = D.parents[1]
 
 
-def tight(svg, pad=0.3 * 100):
-    """The same SVG with its clear-space padding (0.3 of the type size on every side) cut off."""
+def tight(svg, pad=30, desc=21):
+    """The wordmark for a nav bar: the clear space cut off, and as much room above the x-height as the
+    p's descender takes below it, so the box's centre is the centre of the lowercase letters and the
+    word lines up with text set beside it. pad and desc are SQB.wordmark's 0.3 and 0.21 of its size."""
     import re
-    w, h = (float(v) for v in re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg).groups())
-    W, H = round(w - 2 * pad, 2), round(h - 2 * pad, 2)
-    svg = re.sub(r'width="[\d.]+" height="[\d.]+" viewBox="[^"]+"', f'width="{W:g}" height="{H:g}" viewBox="{pad:g} {pad:g} {W:g} {H:g}"', svg, count=1)
-    return svg
+    xh = outline(SQB.OUTFIT, "x", SQB.S, wght=500)[2]["xh"]
+    w = float(re.search(r'viewBox="0 0 ([\d.]+) ', svg).group(1)) - 2 * pad
+    y, h = pad - desc, xh + 2 * desc
+    return re.sub(r'width="[\d.]+" height="[\d.]+" viewBox="[^"]+"',
+                  f'width="{w:.2f}" height="{h:.2f}" viewBox="{pad} {y:.2f} {w:.2f} {h:.2f}"', svg, count=1)
 
 
 def publish_site():

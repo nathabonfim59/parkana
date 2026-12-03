@@ -351,14 +351,14 @@ def cover():
     # Blocks: brand (lime) and night as big fields, moss and paper strips; pattern: log lines in `line`,
     # the lead line replaced by the mark in `mark`; all from x = 480.
     bar = 24; pitch = 36; x0 = 520; rows = 8; y0 = 6
-    L = [380, 260, None, None, None, None, 330, 220]
+    L = [380, 260, None, None, None, None, None, 300]   # rows 2 to 6: the mark (banners.MROWS)
     bars = []
     for i, l in enumerate(L):
         y = y0 + i * pitch
         if l is None: continue
         bars.append(f'<rect class="ln" x="{x0}" y="{y}" width="{l}" height="{bar}" rx="12"/>')
     _, _, ratio, rc, cap, tail = HEAVY
-    m, mw, mh = SQB.placed(bar, ratio * bar, rc, tail, cap, x0, y0 + 2 * pitch + 0, "x")
+    m, mw = banners.row_mark(x0, y0 + 2 * pitch, bar, "x")
     m = m.replace('stroke="x"', 'class="mk"')
     svg = f'''<svg viewBox="0 0 960 300" width="960" height="300" aria-hidden="true">
 <!-- blocks: brand 220x236 at the right edge, bg-raised 260x300 behind the lines, moss 220x64 under brand; tokens brand, bg-raised, palette-moss, on-brand

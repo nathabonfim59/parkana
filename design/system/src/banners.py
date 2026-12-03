@@ -62,6 +62,15 @@ def slab():
     t, _ = text(TAG, MONO, 22, 100, 364, C["fog"], 450)
     return doc(m + lk + t, W, H, C["ink"])
 
+MROWS = 5   # rows the mark takes in a field of log lines: it is 6.1 strokes tall, five rows give 7
+
+def row_mark(x, row_top, w, color):
+    """The mark in the bars' stroke, centred in the MROWS rows starting at row_top, so the gap above
+    and below it is the same (0.95 of a stroke). Returns (svg, width)."""
+    _, _, mh = stroke_mark(0, 0, w, color)
+    m, mw, _ = stroke_mark(x, row_top + (MROWS * 1.5 * w - 0.5 * w - mh) / 2, w, color)
+    return m, mw
+
 def stroke_mark(x, top, w, color):
     """The heavy mark drawn with stroke w, so it is one of the log lines."""
     _, _, ratio, rc, cap, tail = HEAVY
@@ -70,9 +79,9 @@ def stroke_mark(x, top, w, color):
 def ledger(bg="ink", line="night", accent="lime", word="paper", muted="fog", mark_c=None):
     """Log lines on the right; four rows give way to the mark, drawn in the lines' own stroke."""
     w = 32; pitch = 1.5 * w; x0 = 840; y0 = 40; rows = 13
-    mrow = 4; skip = set(range(mrow, mrow + 4))
+    mrow = 4; skip = set(range(mrow, mrow + MROWS))
     body = lines(x0, y0, W + 260, rows, w, C[line], skip=skip)
-    m, mw, mh = stroke_mark(x0, y0 + mrow * pitch, w, C[mark_c or accent])
+    m, mw = row_mark(x0, y0 + mrow * pitch, w, C[mark_c or accent])
     body += m + bar(x0 + mw + w, y0 + w / 2 + (mrow + 1) * pitch, 220, w, C[line])
     lk, _ = lockup(96, 300, 100, C[accent], C[word])
     t, _ = text(TAG, MONO, 22, 100, 364, C[muted], 450)
@@ -95,12 +104,12 @@ THEMES = {"dark": dict(bg="ink", line="night", accent="lime", word="paper", mute
           "light": dict(bg="paper", line="chalk", accent="ink", word="ink", muted="slate")}
 
 def field(w, h, x0, theme, bar_w, mrow=None):
-    """Log lines from x0 to past the right edge, filling the height; rows mrow..mrow+3 hold the mark."""
+    """Log lines from x0 to past the right edge, filling the height; MROWS rows from mrow hold the mark."""
     t = THEMES[theme]; pitch = 1.5 * bar_w
     rows = int((h + bar_w) // pitch) + 1; y0 = (h - (rows - 1) * pitch - bar_w) / 2
-    mrow = (rows - 4) // 2 if mrow is None else mrow
-    body = lines(x0, y0, w + 260, rows, bar_w, C[t["line"]], skip=set(range(mrow, mrow + 4)))
-    m, mw, _ = stroke_mark(x0, y0 + mrow * pitch, bar_w, C[t["accent"]])
+    mrow = (rows - MROWS) // 2 if mrow is None else mrow
+    body = lines(x0, y0, w + 260, rows, bar_w, C[t["line"]], skip=set(range(mrow, mrow + MROWS)))
+    m, mw = row_mark(x0, y0 + mrow * pitch, bar_w, C[t["accent"]])
     return body + m + bar(x0 + mw + bar_w, y0 + bar_w / 2 + (mrow + 1) * pitch, w, bar_w, C[t["line"]])
 
 def readme(theme):
@@ -110,7 +119,7 @@ def readme(theme):
     tg, _ = text(TAG, MONO, 20, 68, 210, C[t["muted"]], 450)
     return doc(field(w, h, 860, theme, 22) + lk + tg, w, h, C[t["bg"]])
 
-def release(version="1.2.0", theme="dark"):
+def release(version="1.2.1", theme="dark"):
     """Release banner, 1280 x 640: the version is the headline, the lockup above it."""
     t = THEMES[theme]
     lk, _ = lockup(96, 180, 56, C[t["accent"]], C[t["word"]])
@@ -119,9 +128,19 @@ def release(version="1.2.0", theme="dark"):
     return doc(field(W, H, 840, theme, 32) + lk + v + tg, W, H, C[t["bg"]])
 
 def hero(theme):
-    """Docs home hero image, 640 x 640: the field alone, the mark at its centre rows."""
-    t = THEMES[theme]
-    return doc(field(640, 640, 120, theme, 40), 640, 640, C[t["bg"]])
+    """Docs home hero image, 560 x 560 on a transparent ground: whole log lines (round caps at both
+    ends, nothing cut by an edge), the middle five rows given to the mark drawn in the bars' stroke."""
+    t = THEMES[theme]; w = 40; pitch = 1.5 * w; rows = 9; size = 560
+    y0 = (size - (rows - 1) * pitch - w) / 2; mrow = 2
+    L = [1.0, .72, None, None, None, None, None, .64, .9]   # None: the mark's rows (MROWS)
+    body = ""
+    for i, frac in enumerate(L):
+        if frac is None: continue
+        body += bar(w / 2, y0 + w / 2 + i * pitch, (size - w) * frac, w, C[t["line"]])
+    m, mw = row_mark(0, y0 + mrow * pitch, w, C[t["accent"]])
+    x = mw + w + w / 2          # one gap after the bowl, then a whole bar to the edge
+    body += m + bar(x, y0 + w / 2 + (mrow + 1) * pitch, size - w / 2 - x, w, C[t["line"]])
+    return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">{body}</svg>\n'
 
 BANNERS = {"slab": slab, "ledger": ledger, "paper": paper, "light": light,
            "readme-dark": lambda: readme("dark"), "readme-light": lambda: readme("light"),

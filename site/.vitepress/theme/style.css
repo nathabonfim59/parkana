@@ -126,7 +126,8 @@ body {
   font-weight: 500;
   letter-spacing: -0.01em;
 }
-.VPNavBarTitle .logo { height: 26px; }
+/* The nav wordmark's box is centred on its x-height (design/logo/src/build.py, tight). */
+.VPNavBarTitle .logo { height: 34px; }
 .VPNavBarMenuLink,
 .VPNavBarMenuGroup .text {
   font-size: 14px;
