@@ -39,7 +39,7 @@ It runs the same in Node and in a browser (the playground uses it live).
 From a tag on GitHub (no npm release yet):
 
 ```sh
-npm i -D github:nathabonfim59/brand-diagrams#v0.1.0
+npm i -D github:nathabonfim59/brand-diagrams#v0.2.0
 ```
 
 Node 20 or newer. Dependencies: `beautiful-mermaid` (parser) and `elkjs` (layout).
@@ -52,14 +52,21 @@ Node 20 or newer. Dependencies: `beautiful-mermaid` (parser) and `elkjs` (layout
 // .vitepress/config.mts
 import { defineConfig } from 'vitepress'
 import { brandDiagrams } from 'brand-diagrams/markdown-it'
-import { createTheme } from 'brand-diagrams'
+import { createTheme, themeCss } from 'brand-diagrams'
 
 const theme = createTheme({ palette: 'tide' })
 
 export default defineConfig({
-  markdown: { config: (md) => md.use(brandDiagrams, { theme }) },
+  // The theme's stylesheet, once per page; the SVGs carry none (see below).
+  head: [['style', {}, themeCss(theme)]],
+  markdown: { config: (md) => md.use(brandDiagrams, { theme, styles: 'external' }) },
 })
 ```
+
+Use `styles: 'external'` in VitePress. VitePress compiles each page as a Vue template, and Vue
+drops `<style>` elements from templates: an SVG that carries its own stylesheet looks right on a
+fresh load (the server-rendered HTML keeps it) but renders unstyled, all black, after client-side
+navigation. With `'external'` the SVGs carry only a theme class and the head holds the CSS.
 
 Load the theme's fonts on the site (the default theme uses Outfit and Red Hat Mono, in `fonts/`
 under the OFL) and give the figure some room:
@@ -79,8 +86,9 @@ import { brandDiagrams } from 'brand-diagrams/markdown-it'
 const md = new MarkdownIt().use(brandDiagrams) // the default theme, lime palette
 ```
 
-Options: `theme`, `lang` (the fence name, default `mermaid`), and `requireDescription` (default
-`true`). A diagram that cannot be drawn throws `DiagramError` with the file, the line and the
+Options: `theme`, `lang` (the fence name, default `mermaid`), `requireDescription` (default
+`true`) and `styles` (`'inline'`, the default, puts the stylesheet in each SVG; `'external'`
+leaves it out for a page that includes `themeCss(theme)`). A diagram that cannot be drawn throws `DiagramError` with the file, the line and the
 reason, so a docs build fails instead of shipping a broken figure.
 
 ### Node

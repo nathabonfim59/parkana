@@ -2,7 +2,7 @@
 
 ## brand-diagrams
 
-`brand-diagrams/` is [brand-diagrams](https://github.com/nathabonfim59/brand-diagrams) v0.1.0,
+`brand-diagrams/` is [brand-diagrams](https://github.com/nathabonfim59/brand-diagrams) v0.2.0,
 the files of the tagged release (`src`, `icons`, `fonts`, `scripts/metrics.py`, `LICENSE`,
 `README.md`, `package.json`), unchanged except that `package.json` has no `devDependencies` or
 `scripts`: this copy is only used, never developed, so npm has nothing more to install for it.

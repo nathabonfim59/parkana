@@ -96,7 +96,20 @@ function path(pts, r) {
   return d + ` L${n(l.x)} ${n(l.y)}`
 }
 
-/** The SVG's stylesheet: palette colors as custom properties, light and then dark. */
+/** The class every SVG drawn with this theme carries: the scope of its stylesheet. */
+export function themeClass(theme) {
+  return 'bd-t-' + hash(JSON.stringify([theme.name, theme.palette, theme.font, theme.edge, theme.roles, theme.darkSelector ?? '.dark']))
+}
+
+/**
+ * The stylesheet for every diagram drawn with this theme: palette colors as custom properties,
+ * light and then dark under theme.darkSelector. With `styles: 'external'` the SVGs carry no
+ * <style> and the page must include this once, for example in its <head>.
+ */
+export function themeCss(theme) {
+  return css(theme, themeClass(theme))
+}
+
 function css(theme, cls) {
   const vars = (t) => Object.entries(t).map(([k, v]) => `--${k}:${v}`).join(';')
   const { font: f, edge: e } = theme
@@ -194,7 +207,9 @@ const DIRECTION = { LR: 'RIGHT', RL: 'LEFT', TD: 'DOWN', TB: 'DOWN', BT: 'UP' }
  * Render one diagram.
  * @param {string} source Mermaid flowchart source, with accTitle and accDescr.
  * @param {typeof import('./theme.js').tiles} theme
- * @param {{ requireDescription?: boolean }} [options]
+ * @param {{ requireDescription?: boolean, styles?: 'inline' | 'external' }} [options]
+ *   styles: 'inline' (default) puts the stylesheet in the SVG; 'external' leaves it out, for a
+ *   page that includes themeCss(theme) itself.
  * @returns {{ id: string, title: string, desc: string, svg: string, width: number, height: number }}
  */
 export function render(source, theme, options = {}) {
@@ -323,9 +338,13 @@ export function render(source, theme, options = {}) {
   // A frame's name sits on its top edge, half above it: the canvas leaves room for that.
   const top = frames.some((fr) => fr.y < f.group) ? f.group : 0
   const W = n(laid.width), H = n(laid.height + top)
-  out.push(`<svg xmlns="http://www.w3.org/2000/svg" class="bd ${id}" viewBox="0 ${-top} ${W} ${H}" width="${W}" height="${H}" role="img" aria-labelledby="${id}-t ${id}-d">`)
+  const scope = themeClass(theme)
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" class="bd ${scope} ${id}" viewBox="0 ${-top} ${W} ${H}" width="${W}" height="${H}" role="img" aria-labelledby="${id}-t ${id}-d">`)
   out.push(`<title id="${id}-t">${esc(title)}</title><desc id="${id}-d">${esc(desc.replace(/`/g, ''))}</desc>`)
-  out.push(`<style>${css(theme, id)}</style>`)
+  // A stylesheet inside the SVG keeps it self-contained, but some hosts drop <style> elements
+  // from markup (Vue templates do, so VitePress pages lose it on client-side navigation): there,
+  // use styles: 'external' and put themeCss(theme) in the page once.
+  if (options.styles !== 'external') out.push(`<style>${css(theme, scope)}</style>`)
 
   // Frames: a stroke with a gap at the top left where the group's name goes.
   const labelOf = new Map(g.subgraphs.flatMap(function all(s) { return [[s.id, s.label], ...s.children.flatMap(all)] }))

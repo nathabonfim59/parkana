@@ -1,6 +1,6 @@
 {
   "name": "brand-diagrams",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Mermaid flowcharts drawn as accessible, on-brand SVG at build time: a markdown-it and VitePress plugin with swappable themes.",
   "type": "module",
   "license": "MIT",

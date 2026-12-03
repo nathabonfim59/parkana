@@ -17,6 +17,7 @@ import {
 } from '../../scripts/doc-links.mjs'
 import { logql } from './logql.mts'
 import { brandDiagrams } from 'brand-diagrams/markdown-it'
+import { themeCss } from 'brand-diagrams'
 import { diagramTheme } from './diagrams.mts'
 
 // The repository's Markdown is the single source of the site: VitePress reads it in place
@@ -101,6 +102,8 @@ export default defineConfigWithTheme<ThemeConfig>({
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
     ['link', { rel: 'apple-touch-icon', href: `${base}brand/apple-touch-icon.png` }],
     ['meta', { name: 'theme-color', content: '#15131c' }],
+    // The diagrams' stylesheet (see markdown.config below).
+    ['style', {}, themeCss(diagramTheme)],
     ['meta', { property: 'og:image', content: `${siteUrl}/brand/social-ledger.png` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
@@ -116,7 +119,9 @@ export default defineConfigWithTheme<ThemeConfig>({
     // location: to the page's URL when the target is a page, otherwise to the file on GitHub.
     config(md) {
       // ```mermaid fences become SVG figures in the brand (diagrams.mts); no script on the page.
-      md.use(brandDiagrams, { theme: diagramTheme })
+      // The SVGs carry no <style>: Vue drops it from page templates, so after client-side
+      // navigation they would render unstyled. The theme's CSS is in the head instead.
+      md.use(brandDiagrams, { theme: diagramTheme, styles: 'external' })
       md.core.ruler.push('parkana-repo-links', (state) => {
         // realPath is the file's location in the repository; path is its rewritten page path.
         const file = (state.env?.realPath ?? state.env?.path) as string | undefined
