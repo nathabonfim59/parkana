@@ -47,7 +47,9 @@ func corruptDataPage(t *testing.T, d *testDeps, key string) {
 	if err != nil {
 		t.Fatalf("open parquet %s: %v", key, err)
 	}
-	chunk, err := pf.MetaData().RowGroup(0).ColumnChunk(0)
+	// Corrupt the line column's first data page (column 1 in the base schema)
+	// because BuildSidecar projects only the line column.
+	chunk, err := pf.MetaData().RowGroup(0).ColumnChunk(1)
 	if err != nil {
 		t.Fatalf("column chunk %s: %v", key, err)
 	}

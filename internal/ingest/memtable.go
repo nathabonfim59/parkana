@@ -236,9 +236,7 @@ func (m *Memtable) AppendPrepared(ctx context.Context, id tenant.ID, seq uint64,
 			}
 			t.streams[ps.name] = buf
 		}
-		for j := range ps.rows {
-			buf.append(&ps.rows[j])
-		}
+		buf.appendRows(ps.rows)
 	}
 	t.hasNext, t.next = true, seq+1
 	if !t.genStarted {
@@ -300,27 +298,33 @@ func (m *Memtable) prepare(ctx context.Context, req *logs.PushRequest) ([]prepar
 			v, ok := pro.Get(col)
 			vals[i] = promotedVal{v: v, ok: ok}
 		}
+		var labelBytes int64
+		for _, l := range s.Labels {
+			labelBytes += int64(len(l.Name) + len(l.Value))
+		}
+		ps.rows = slices.Grow(ps.rows, len(s.Entries))
 		for ei := range s.Entries {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			e := &s.Entries[ei]
-			if err := e.Metadata.Validate(); err != nil {
-				return nil, fmt.Errorf("ingest: entry metadata: %w", err)
+			if len(e.Metadata) > 0 {
+				if err := e.Metadata.Validate(); err != nil {
+					return nil, fmt.Errorf("ingest: entry metadata: %w", err)
+				}
+			}
+			var meta logs.Labels
+			if len(e.Metadata) > 0 {
+				meta = slices.Clone(e.Metadata)
 			}
 			ps.rows = append(ps.rows, preparedRow{
 				us:       schema.TS(e.Timestamp),
 				line:     e.Line,
 				promoted: vals,
 				rest:     rest,
-				// Clone request-owned slices so later caller mutation cannot
-				// corrupt prepared data.
-				meta: slices.Clone(e.Metadata),
+				meta:     meta,
 			})
-			ps.bytes += int64(len(e.Line)) + admissionOverhead
-			for _, l := range s.Labels {
-				ps.bytes += int64(len(l.Name) + len(l.Value))
-			}
+			ps.bytes += int64(len(e.Line)) + admissionOverhead + labelBytes
 			for _, l := range e.Metadata {
 				ps.bytes += int64(len(l.Name) + len(l.Value))
 			}
@@ -333,19 +337,51 @@ func (m *Memtable) prepare(ctx context.Context, req *logs.PushRequest) ([]prepar
 	return out, nil
 }
 
-// append writes one prepared row to the stream's builders.
-func (b *streamBuf) append(r *preparedRow) {
+// appendRows writes a batch of prepared rows to the stream's Arrow builders,
+// hoisting builder type assertions and reserving capacity once per batch.
+func (b *streamBuf) appendRows(rows []preparedRow) {
+	if len(rows) == 0 {
+		return
+	}
 	fields := b.rb.Fields()
-	fields[0].(*array.TimestampBuilder).Append(arrow.Timestamp(r.us))
-	fields[1].(*array.StringBuilder).Append(r.line)
-	appendMap(fields[2].(*array.MapBuilder), r.rest)
-	appendMap(fields[3].(*array.MapBuilder), r.meta)
-	for i, pv := range r.promoted {
-		sb := fields[4+i].(*array.StringBuilder)
-		if pv.ok {
-			sb.Append(pv.v)
-		} else {
-			sb.AppendNull()
+	tsB := fields[0].(*array.TimestampBuilder)
+	lineB := fields[1].(*array.StringBuilder)
+	lblB := fields[2].(*array.MapBuilder)
+	lblKB := lblB.KeyBuilder().(*array.StringBuilder)
+	lblIB := lblB.ItemBuilder().(*array.StringBuilder)
+	metaB := fields[3].(*array.MapBuilder)
+	metaKB := metaB.KeyBuilder().(*array.StringBuilder)
+	metaIB := metaB.ItemBuilder().(*array.StringBuilder)
+
+	numPro := len(fields) - 4
+	var proB []*array.StringBuilder
+	if numPro > 0 {
+		proB = make([]*array.StringBuilder, numPro)
+		for i := range numPro {
+			proB[i] = fields[4+i].(*array.StringBuilder)
+		}
+	}
+
+	for i := range rows {
+		r := &rows[i]
+		tsB.Append(arrow.Timestamp(r.us))
+		lineB.Append(r.line)
+		lblB.Append(true)
+		for _, l := range r.rest {
+			lblKB.Append(l.Name)
+			lblIB.Append(l.Value)
+		}
+		metaB.Append(true)
+		for _, l := range r.meta {
+			metaKB.Append(l.Name)
+			metaIB.Append(l.Value)
+		}
+		for pi, pv := range r.promoted {
+			if pv.ok {
+				proB[pi].Append(pv.v)
+			} else {
+				proB[pi].AppendNull()
+			}
 		}
 	}
 }

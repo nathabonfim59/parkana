@@ -1,28 +1,21 @@
 package pushcodec
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
+	"io"
 	"math"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/nathabonfim59/parkana/internal/logs"
 )
-
-// jsonPush is the Loki JSON push body. Unknown members are ignored so newer
-// clients keep working; jsontext already rejects duplicate member names.
-type jsonPush struct {
-	Streams []jsonStream `json:"streams"`
-}
-
-type jsonStream struct {
-	// Pointer values make a null member distinguishable from "": null and
-	// non-string label values are rejected rather than zeroed.
-	Stream map[string]*string `json:"stream"`
-	Values [][]jsontext.Value `json:"values"`
-}
 
 // jsonOutPush/jsonOutStream are the marshal-side shapes; plain string values
 // suffice here.
@@ -41,92 +34,313 @@ var (
 	jsonTSMax = time.Unix(0, math.MaxInt64).UTC()
 )
 
-// DecodeJSON decodes the Loki JSON push format. Each value tuple is
-// ["<ns>", "<line>"] or ["<ns>", "<line>", {metadata}]; the timestamp is
-// nanoseconds since epoch as a string (RFC 3339 is also accepted, as in
-// Loki).
+type jsonPushDecoder struct {
+	reader bytes.Reader
+	dec    *jsontext.Decoder
+}
+
+var jsonPushDecoderPool = sync.Pool{
+	New: func() any {
+		d := &jsonPushDecoder{}
+		d.dec = jsontext.NewDecoder(&d.reader)
+		return d
+	},
+}
+
+func getJSONPushDecoder(b []byte) *jsonPushDecoder {
+	d := jsonPushDecoderPool.Get().(*jsonPushDecoder)
+	d.reader.Reset(b)
+	d.dec.Reset(&d.reader)
+	return d
+}
+
+func putJSONPushDecoder(d *jsonPushDecoder) {
+	d.reader.Reset(nil)
+	jsonPushDecoderPool.Put(d)
+}
+
+// DecodeJSON decodes the Loki JSON push format in a single streaming pass over
+// b without intermediate map or [][]jsontext.Value allocations. Each value
+// tuple is ["<ns>", "<line>"] or ["<ns>", "<line>", {metadata}]; the timestamp
+// is nanoseconds since epoch as a string (RFC 3339 is also accepted, as in
+// Loki). Unknown members are ignored and duplicate member names are rejected.
 func DecodeJSON(ctx context.Context, b []byte) (*logs.PushRequest, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var in jsonPush
-	if err := json.Unmarshal(b, &in); err != nil {
+	d := getJSONPushDecoder(b)
+	defer putJSONPushDecoder(d)
+	dec := d.dec
+
+	tok, err := dec.ReadToken()
+	if err != nil {
 		return nil, invalidf("JSON: %v", err)
 	}
-	req := &logs.PushRequest{Streams: make([]logs.Stream, 0, len(in.Streams))}
-	for i, js := range in.Streams {
+	switch tok.Kind() {
+	case jsontext.KindNull:
+		if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+			return nil, invalidf("JSON: trailing data")
+		}
+		return &logs.PushRequest{Streams: []logs.Stream{}}, nil
+	case jsontext.KindBeginObject:
+	default:
+		return nil, invalidf("JSON: expected object, got %s", tok.Kind())
+	}
+
+	req := &logs.PushRequest{Streams: []logs.Stream{}}
+	for dec.PeekKind() != jsontext.KindEndObject {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		ls, err := labelMap(js.Stream)
+		keyTok, err := dec.ReadToken()
 		if err != nil {
-			return nil, invalidf("stream %d labels: %v", i, err)
+			return nil, invalidf("JSON: %v", err)
 		}
-		if err := ls.Validate(); err != nil {
-			return nil, invalidf("stream %d labels: %v", i, err)
-		}
-		s := logs.Stream{Labels: ls, Entries: make([]logs.Entry, 0, len(js.Values))}
-		for j, tuple := range js.Values {
-			if err := ctx.Err(); err != nil {
-				return nil, err
+		if keyTok.String() != "streams" {
+			if err := dec.SkipValue(); err != nil {
+				return nil, invalidf("JSON: %v", err)
 			}
-			e, err := decodeTuple(tuple)
-			if err != nil {
-				return nil, invalidf("stream %d value %d: %v", i, j, err)
-			}
-			s.Entries = append(s.Entries, *e)
+			continue
 		}
-		req.Streams = append(req.Streams, s)
+		if err := decodeJSONStreams(ctx, dec, req); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, invalidf("JSON: %v", err)
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, invalidf("JSON: trailing data")
+		}
+		return nil, invalidf("JSON: %v", err)
 	}
 	return req, nil
 }
 
-func decodeTuple(tuple []jsontext.Value) (*logs.Entry, error) {
-	if len(tuple) != 2 && len(tuple) != 3 {
-		return nil, invalidf("value tuple has %d elements, want 2 or 3", len(tuple))
-	}
-	// Pointer targets reject null and non-string members instead of silently
-	// yielding a zero value.
-	var ts, line *string
-	if err := json.Unmarshal(tuple[0], &ts); err != nil || ts == nil {
-		return nil, invalidf("timestamp must be a string")
-	}
-	if err := json.Unmarshal(tuple[1], &line); err != nil || line == nil {
-		return nil, invalidf("line must be a string")
-	}
-	t, err := parseJSONTS(*ts)
+func decodeJSONStreams(ctx context.Context, dec *jsontext.Decoder, req *logs.PushRequest) error {
+	tok, err := dec.ReadToken()
 	if err != nil {
-		return nil, err
+		return invalidf("JSON: %v", err)
 	}
-	e := &logs.Entry{Timestamp: t, Line: *line}
-	if len(tuple) == 3 {
-		var meta *map[string]*string
-		if err := json.Unmarshal(tuple[2], &meta); err != nil || meta == nil {
-			return nil, invalidf("metadata must be an object")
+	if tok.Kind() == jsontext.KindNull {
+		return nil
+	}
+	if tok.Kind() != jsontext.KindBeginArray {
+		return invalidf("JSON: streams must be an array")
+	}
+	for i := 0; dec.PeekKind() != jsontext.KindEndArray; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		ls, err := labelMap(*meta)
+		s, err := decodeJSONStream(ctx, dec, i)
 		if err != nil {
-			return nil, invalidf("metadata: %v", err)
+			return err
+		}
+		req.Streams = append(req.Streams, s)
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return invalidf("JSON: %v", err)
+	}
+	return nil
+}
+
+func decodeJSONStream(ctx context.Context, dec *jsontext.Decoder, streamIdx int) (logs.Stream, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return logs.Stream{}, invalidf("JSON: %v", err)
+	}
+	if tok.Kind() == jsontext.KindNull {
+		return logs.Stream{Labels: logs.Labels{}, Entries: []logs.Entry{}}, nil
+	}
+	if tok.Kind() != jsontext.KindBeginObject {
+		return logs.Stream{}, invalidf("JSON: stream %d must be an object", streamIdx)
+	}
+	s := logs.Stream{Labels: logs.Labels{}, Entries: []logs.Entry{}}
+	for dec.PeekKind() != jsontext.KindEndObject {
+		if err := ctx.Err(); err != nil {
+			return logs.Stream{}, err
+		}
+		keyTok, err := dec.ReadToken()
+		if err != nil {
+			return logs.Stream{}, invalidf("JSON: %v", err)
+		}
+		switch keyTok.String() {
+		case "stream":
+			ls, err := decodeJSONLabelObject(dec, true)
+			if err != nil {
+				return logs.Stream{}, invalidf("stream %d labels: %v", streamIdx, err)
+			}
+			s.Labels = ls
+		case "values":
+			entries, err := decodeJSONValues(ctx, dec, streamIdx)
+			if err != nil {
+				return logs.Stream{}, err
+			}
+			s.Entries = entries
+		default:
+			if err := dec.SkipValue(); err != nil {
+				return logs.Stream{}, invalidf("JSON: %v", err)
+			}
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return logs.Stream{}, invalidf("JSON: %v", err)
+	}
+	if err := s.Labels.Validate(); err != nil {
+		return logs.Stream{}, invalidf("stream %d labels: %v", streamIdx, err)
+	}
+	return s, nil
+}
+
+func decodeJSONValues(ctx context.Context, dec *jsontext.Decoder, streamIdx int) ([]logs.Entry, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return nil, invalidf("JSON: %v", err)
+	}
+	if tok.Kind() == jsontext.KindNull {
+		return []logs.Entry{}, nil
+	}
+	if tok.Kind() != jsontext.KindBeginArray {
+		return nil, invalidf("JSON: stream %d values must be an array", streamIdx)
+	}
+	entries := []logs.Entry{}
+	for j := 0; dec.PeekKind() != jsontext.KindEndArray; j++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e, err := decodeJSONTuple(dec)
+		if err != nil {
+			return nil, invalidf("stream %d value %d: %v", streamIdx, j, err)
+		}
+		entries = append(entries, e)
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, invalidf("JSON: %v", err)
+	}
+	return entries, nil
+}
+
+func decodeJSONTuple(dec *jsontext.Decoder) (logs.Entry, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return logs.Entry{}, invalidf("JSON: %v", err)
+	}
+	if tok.Kind() == jsontext.KindNull {
+		return logs.Entry{}, invalidf("value tuple has 0 elements, want 2 or 3")
+	}
+	if tok.Kind() != jsontext.KindBeginArray {
+		return logs.Entry{}, invalidf("JSON: value tuple must be an array")
+	}
+
+	// Element 0: timestamp string.
+	if dec.PeekKind() == jsontext.KindEndArray {
+		_, _ = dec.ReadToken()
+		return logs.Entry{}, invalidf("value tuple has 0 elements, want 2 or 3")
+	}
+	tsTok, err := dec.ReadToken()
+	if err != nil {
+		return logs.Entry{}, invalidf("JSON: %v", err)
+	}
+	if tsTok.Kind() != jsontext.KindString {
+		return logs.Entry{}, invalidf("timestamp must be a string")
+	}
+	t, err := parseJSONTS(tsTok.String())
+	if err != nil {
+		return logs.Entry{}, err
+	}
+
+	// Element 1: line string.
+	if dec.PeekKind() == jsontext.KindEndArray {
+		_, _ = dec.ReadToken()
+		return logs.Entry{}, invalidf("value tuple has 1 elements, want 2 or 3")
+	}
+	lineTok, err := dec.ReadToken()
+	if err != nil {
+		return logs.Entry{}, invalidf("JSON: %v", err)
+	}
+	if lineTok.Kind() != jsontext.KindString {
+		return logs.Entry{}, invalidf("line must be a string")
+	}
+	e := logs.Entry{Timestamp: t, Line: lineTok.String()}
+
+	// Optional element 2: metadata object.
+	if dec.PeekKind() != jsontext.KindEndArray {
+		if dec.PeekKind() != jsontext.KindBeginObject {
+			return logs.Entry{}, invalidf("metadata must be an object")
+		}
+		ls, err := decodeJSONLabelObject(dec, false)
+		if err != nil {
+			return logs.Entry{}, invalidf("metadata: %v", err)
+		}
+		if err := ls.Validate(); err != nil {
+			return logs.Entry{}, invalidf("metadata: %v", err)
 		}
 		e.Metadata = ls
-		if err := e.Metadata.Validate(); err != nil {
-			return nil, invalidf("metadata: %v", err)
+	}
+
+	// Must end after 2 or 3 elements.
+	if dec.PeekKind() != jsontext.KindEndArray {
+		extra := 3
+		for dec.PeekKind() != jsontext.KindEndArray {
+			if err := dec.SkipValue(); err != nil {
+				return logs.Entry{}, invalidf("JSON: %v", err)
+			}
+			extra++
 		}
+		_, _ = dec.ReadToken()
+		return logs.Entry{}, invalidf("value tuple has %d elements, want 2 or 3", extra)
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return logs.Entry{}, invalidf("JSON: %v", err)
 	}
 	return e, nil
 }
 
-// labelMap converts a decoded name→*string object into a sorted label set,
-// rejecting null values.
-func labelMap(m map[string]*string) (logs.Labels, error) {
-	flat := make(map[string]string, len(m))
-	for name, v := range m {
-		if v == nil {
+// decodeJSONLabelObject reads a JSON object of string -> non-null string pairs
+// directly into a sorted logs.Labels slice. allowNull permits a JSON null in
+// place of the object (matching Go map unmarshaling for stream.Stream).
+func decodeJSONLabelObject(dec *jsontext.Decoder, allowNull bool) (logs.Labels, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return nil, invalidf("JSON: %v", err)
+	}
+	if tok.Kind() == jsontext.KindNull && allowNull {
+		return logs.Labels{}, nil
+	}
+	if tok.Kind() != jsontext.KindBeginObject {
+		return nil, invalidf("JSON: expected object, got %s", tok.Kind())
+	}
+	ls := logs.Labels{}
+	sorted := true
+	for dec.PeekKind() != jsontext.KindEndObject {
+		kTok, err := dec.ReadToken()
+		if err != nil {
+			return nil, invalidf("JSON: %v", err)
+		}
+		name := kTok.String()
+		vTok, err := dec.ReadToken()
+		if err != nil {
+			return nil, invalidf("JSON: %v", err)
+		}
+		if vTok.Kind() == jsontext.KindNull {
 			return nil, invalidf("label %q has a null value", name)
 		}
-		flat[name] = *v
+		if vTok.Kind() != jsontext.KindString {
+			return nil, invalidf("JSON: label %q must be a string", name)
+		}
+		if len(ls) > 0 && ls[len(ls)-1].Name >= name {
+			sorted = false
+		}
+		ls = append(ls, logs.Label{Name: name, Value: vTok.String()})
 	}
-	return logs.FromMap(flat), nil
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, invalidf("JSON: %v", err)
+	}
+	if !sorted {
+		slices.SortFunc(ls, func(a, b logs.Label) int { return cmp.Compare(a.Name, b.Name) })
+	}
+	return ls, nil
 }
 
 // parseJSONTS parses a Loki JSON timestamp: nanoseconds since the Unix epoch

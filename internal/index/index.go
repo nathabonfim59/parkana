@@ -107,6 +107,32 @@ func (b *Builder) Add(line string) {
 	if b.tooMany || len(line) < n {
 		return
 	}
+	if len(b.set.slots) == 0 {
+		b.set.grow()
+	}
+	slots := b.set.slots
+	shift := b.set.shift
+	if n == 4 {
+		// Fast path for the default N=4: pack a rolling uint32 and inline the
+		// primary-slot hit check so repeated grams never leave the loop.
+		g := uint32(line[0])<<16 | uint32(line[1])<<8 | uint32(line[2])
+		for i := 3; i < len(line); i++ {
+			g = g<<8 | uint32(line[i])
+			if g != 0 && slots[(uint64(g)*0x9E3779B97F4A7C15)>>shift] == uint64(g) {
+				continue
+			}
+			if b.set.add(uint64(g)) {
+				if b.set.len() > b.p.MaxGrams {
+					b.tooMany = true
+					b.set = gramSet{}
+					return
+				}
+				slots = b.set.slots
+				shift = b.set.shift
+			}
+		}
+		return
+	}
 	// For n == 8 the shift is 64 and Go defines it as 0, so mask is all ones.
 	mask := uint64(1)<<(8*uint(n)) - 1
 	var g uint64
@@ -115,10 +141,17 @@ func (b *Builder) Add(line string) {
 	}
 	for i := n - 1; i < len(line); i++ {
 		g = (g<<8 | uint64(line[i])) & mask
-		if b.set.add(g) && b.set.len() > b.p.MaxGrams {
-			b.tooMany = true
-			b.set = gramSet{}
-			return
+		if g != 0 && slots[(g*0x9E3779B97F4A7C15)>>shift] == g {
+			continue
+		}
+		if b.set.add(g) {
+			if b.set.len() > b.p.MaxGrams {
+				b.tooMany = true
+				b.set = gramSet{}
+				return
+			}
+			slots = b.set.slots
+			shift = b.set.shift
 		}
 	}
 }

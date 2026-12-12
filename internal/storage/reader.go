@@ -251,6 +251,27 @@ func (r *Reader) Schema() *arrow.Schema {
 // only until the iterator advances or terminates; callers that need a batch
 // longer must call Retain on it and later Release it.
 func (r *Reader) Records(ctx context.Context) iter.Seq2[arrow.RecordBatch, error] {
+	return r.records(ctx, nil)
+}
+
+// lineRecords streams only the Parquet leaf column backing schema.ColLine so
+// callers like BuildSidecar skip decoding and decompressing every other column.
+func (r *Reader) lineRecords(ctx context.Context) iter.Seq2[arrow.RecordBatch, error] {
+	if r == nil || r.fr == nil || r.schema == nil {
+		return r.records(ctx, nil)
+	}
+	idx := r.schema.FieldIndices(schema.ColLine)
+	if len(idx) != 1 || idx[0] >= len(r.fr.Manifest.Fields) {
+		return r.records(ctx, nil)
+	}
+	colIdx := r.fr.Manifest.Fields[idx[0]].ColIndex
+	if colIdx < 0 {
+		return r.records(ctx, nil)
+	}
+	return r.records(ctx, []int{colIdx})
+}
+
+func (r *Reader) records(ctx context.Context, colIndices []int) iter.Seq2[arrow.RecordBatch, error] {
 	return func(yield func(arrow.RecordBatch, error) bool) {
 		if ctx == nil {
 			yield(nil, errNilContext)
@@ -269,7 +290,7 @@ func (r *Reader) Records(ctx context.Context) iter.Seq2[arrow.RecordBatch, error
 			return
 		}
 
-		rr, err := r.fr.GetRecordReader(ctx, nil, nil)
+		rr, err := r.fr.GetRecordReader(ctx, colIndices, nil)
 		if err != nil {
 			yield(nil, fmt.Errorf("storage: open record reader: %w", err))
 			return

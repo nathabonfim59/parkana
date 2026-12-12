@@ -129,7 +129,19 @@ func (d *mergeDedup) beginRun(ts arrow.Timestamp) {
 	if d.hasLast && d.last == ts {
 		return
 	}
-	clear(d.seen)
+	if len(d.seen) > 0 {
+		clear(d.seen)
+	}
+	d.last = ts
+	d.hasLast = true
+}
+
+// advanceUnique records a timestamp proven to appear at most once globally,
+// clearing any prior seen set without encoding or hashing the current row.
+func (d *mergeDedup) advanceUnique(ts arrow.Timestamp) {
+	if len(d.seen) > 0 {
+		clear(d.seen)
+	}
 	d.last = ts
 	d.hasLast = true
 }

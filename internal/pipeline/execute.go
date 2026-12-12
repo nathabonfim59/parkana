@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -154,16 +155,22 @@ func Match(defs []*Compiled, stage Stage, dataset string) []*Compiled {
 	return out
 }
 
-// work is the mutable per-Apply state. It is rebuilt from the input and
-// committed to step by step; a step's writes land only after its bounds
-// checks pass, which is what makes "restore the entry to its state before
-// the failing step" a no-op rollback.
+// work is the mutable per-Apply state. It is pooled and reset between calls;
+// maps are initialized lazily only when the compiled pipeline reads or mutates
+// labels/metadata, avoiding map allocations and sorting on untouched inputs.
 type work struct {
-	line string
-	// labels and meta hold the current state, including seeded keys for the
-	// names the definition's expressions reference (absent ones read "").
-	// Seeded keys are not real metadata: labelSeeds/metaSeeds track them so
-	// they never reach the output unless a step writes them for real.
+	line     string
+	inLabels logs.Labels
+	inMeta   logs.Labels
+
+	labelsInit bool
+	metaInit   bool
+
+	// labels and meta hold the current state when initialized, including
+	// seeded keys for the names the definition's expressions reference
+	// (absent ones read ""). Seeded keys are not real metadata:
+	// labelSeeds/metaSeeds track them so they never reach the output unless a
+	// step writes them for real.
 	labels     map[string]string
 	meta       map[string]string
 	labelSeeds map[string]struct{}
@@ -174,38 +181,130 @@ type work struct {
 	envMeta   map[string]struct{}
 	metaTotal int64
 	opts      CompileOptions
+
+	// Reusable expression and extraction scratch.
+	envMap        map[string]any
+	exprVM        vm.VM
+	extractOrder  []string
+	extractValues map[string]string
+	extractFields []extractedField
+	logfmtPairs   []logfmtPair
 }
 
-func newWork(c *Compiled, in Entry) *work {
-	w := &work{
-		line:       in.Line,
-		labels:     make(map[string]string, len(in.Labels)+len(c.envLabels)),
-		meta:       make(map[string]string, len(in.Meta)+len(c.envMeta)),
-		labelSeeds: make(map[string]struct{}, len(c.envLabels)),
-		metaSeeds:  make(map[string]struct{}, len(c.envMeta)),
-		envMeta:    c.envMeta,
-		opts:       c.opts,
+var workPool = sync.Pool{
+	New: func() any {
+		return &work{
+			exprVM: vm.VM{MemoryBudget: VMMemoryBudget},
+		}
+	},
+}
+
+func getWork(c *Compiled, in Entry) *work {
+	w := workPool.Get().(*work)
+	w.line = in.Line
+	w.inLabels = in.Labels
+	w.inMeta = in.Meta
+	w.labelsInit = false
+	w.metaInit = false
+	w.envMeta = c.envMeta
+	w.metaTotal = 0
+	w.opts = c.opts
+	if c.usesLabels {
+		w.initLabels(in.Labels, c.envLabelKeys)
 	}
-	for _, l := range in.Labels {
+	if c.usesMeta {
+		w.initMeta(in.Meta, c.envMetaKeys)
+	}
+	if c.usesExpr {
+		if w.envMap == nil {
+			w.envMap = make(map[string]any, 4)
+		}
+		if w.labels == nil {
+			w.labels = make(map[string]string)
+		}
+		if w.meta == nil {
+			w.meta = make(map[string]string)
+		}
+		w.envMap["labels"] = w.labels
+		w.envMap["meta"] = w.meta
+	}
+	return w
+}
+
+func putWork(w *work) {
+	const maxPooledEntries = 256
+	if len(w.labels) > maxPooledEntries || len(w.meta) > maxPooledEntries ||
+		len(w.extractValues) > maxPooledEntries || cap(w.extractFields) > maxPooledEntries ||
+		cap(w.logfmtPairs) > maxPooledEntries {
+		return
+	}
+	w.line = ""
+	w.inLabels = nil
+	w.inMeta = nil
+	w.envMeta = nil
+	if w.labelsInit {
+		clear(w.labels)
+		clear(w.labelSeeds)
+		w.labelsInit = false
+	}
+	if w.metaInit {
+		clear(w.meta)
+		clear(w.metaSeeds)
+		w.metaInit = false
+	}
+	if w.envMap != nil {
+		w.envMap["line"] = ""
+		w.envMap["stream"] = ""
+	}
+	clear(w.extractOrder)
+	w.extractOrder = w.extractOrder[:0]
+	clear(w.extractValues)
+	clear(w.extractFields)
+	w.extractFields = w.extractFields[:0]
+	clear(w.logfmtPairs)
+	w.logfmtPairs = w.logfmtPairs[:0]
+	workPool.Put(w)
+}
+
+func (w *work) initLabels(in logs.Labels, envKeys []string) {
+	if w.labels == nil {
+		w.labels = make(map[string]string, len(in)+len(envKeys))
+	}
+	if len(envKeys) > 0 && w.labelSeeds == nil {
+		w.labelSeeds = make(map[string]struct{}, len(envKeys))
+	}
+	for _, l := range in {
 		w.labels[l.Name] = l.Value
 	}
-	for k := range c.envLabels {
+	for _, k := range envKeys {
 		if _, ok := w.labels[k]; !ok {
 			w.labels[k] = ""
 			w.labelSeeds[k] = struct{}{}
 		}
 	}
-	for _, m := range in.Meta {
-		w.meta[m.Name] = m.Value
-		w.metaTotal += int64(len(m.Name) + len(m.Value))
+	w.labelsInit = true
+}
+
+func (w *work) initMeta(in logs.Labels, envKeys []string) {
+	if w.meta == nil {
+		w.meta = make(map[string]string, len(in)+len(envKeys)+4)
 	}
-	for k := range c.envMeta {
+	if len(envKeys) > 0 && w.metaSeeds == nil {
+		w.metaSeeds = make(map[string]struct{}, len(envKeys))
+	}
+	var total int64
+	for _, m := range in {
+		w.meta[m.Name] = m.Value
+		total += int64(len(m.Name) + len(m.Value))
+	}
+	for _, k := range envKeys {
 		if _, ok := w.meta[k]; !ok {
 			w.meta[k] = ""
 			w.metaSeeds[k] = struct{}{}
 		}
 	}
-	return w
+	w.metaTotal = total
+	w.metaInit = true
 }
 
 // metaCost returns the bytes a metadata key currently counts toward
@@ -236,23 +335,23 @@ func (w *work) checkInputBounds() error {
 	if int64(len(w.line)) > int64(w.opts.LineBytes) {
 		return dataErrf("line exceeds %d bytes", w.opts.LineBytes)
 	}
-	if w.metaTotal > int64(w.opts.MetaBytes) {
+	metaTotal := w.metaTotal
+	if !w.metaInit {
+		for _, m := range w.inMeta {
+			metaTotal += int64(len(m.Name) + len(m.Value))
+		}
+	}
+	if metaTotal > int64(w.opts.MetaBytes) {
 		return dataErrf("metadata exceeds %d bytes", w.opts.MetaBytes)
 	}
-	for k, v := range w.meta {
-		if _, seeded := w.metaSeeds[k]; seeded {
-			continue
-		}
-		if int64(len(v)) > int64(w.opts.MetaValueBytes) {
-			return dataErrf("metadata value %q exceeds %d bytes", k, w.opts.MetaValueBytes)
+	for _, m := range w.inMeta {
+		if int64(len(m.Value)) > int64(w.opts.MetaValueBytes) {
+			return dataErrf("metadata value %q exceeds %d bytes", m.Name, w.opts.MetaValueBytes)
 		}
 	}
-	for k, v := range w.labels {
-		if _, seeded := w.labelSeeds[k]; seeded {
-			continue
-		}
-		if int64(len(v)) > int64(w.opts.LabelValueBytes) {
-			return dataErrf("label value %q exceeds %d bytes", k, w.opts.LabelValueBytes)
+	for _, l := range w.inLabels {
+		if int64(len(l.Value)) > int64(w.opts.LabelValueBytes) {
+			return dataErrf("label value %q exceeds %d bytes", l.Name, w.opts.LabelValueBytes)
 		}
 	}
 	return nil
@@ -263,6 +362,9 @@ func (w *work) checkInputBounds() error {
 // truncated to one line of at most MaxErrorDetails bytes on a UTF-8 rune
 // boundary, so the value can always be re-encoded as JSON.
 func (w *work) markError(step StepType, err error) {
+	if !w.metaInit {
+		w.initMeta(w.inMeta, nil)
+	}
 	details := err.Error()
 	if i := strings.IndexByte(details, '\n'); i >= 0 {
 		details = details[:i]
@@ -286,24 +388,40 @@ func truncateUTF8(s string, n int) string {
 }
 
 // entry builds the output Entry: fresh Labels and Meta (seeded keys never
-// materialize), the current line and the input's timestamp.
-func (w *work) entry(ts time.Time) Entry {
-	labels := make(logs.Labels, 0, len(w.labels))
-	for k, v := range w.labels {
-		if _, seeded := w.labelSeeds[k]; seeded {
-			continue
+// materialize), the current line and the input's timestamp. When
+// cloneUntouchedLabels is false and labels were never mutated, the caller
+// already owns or clones the label slice.
+func (w *work) entry(ts time.Time, cloneUntouchedLabels bool) Entry {
+	var labels logs.Labels
+	if !w.labelsInit {
+		if cloneUntouchedLabels {
+			labels = slices.Clone(w.inLabels)
+		} else {
+			labels = w.inLabels
 		}
-		labels = append(labels, logs.Label{Name: k, Value: v})
-	}
-	slices.SortFunc(labels, func(a, b logs.Label) int { return strings.Compare(a.Name, b.Name) })
-	meta := make(logs.Labels, 0, len(w.meta))
-	for k, v := range w.meta {
-		if _, seeded := w.metaSeeds[k]; seeded {
-			continue
+	} else {
+		labels = make(logs.Labels, 0, len(w.labels)-len(w.labelSeeds))
+		for k, v := range w.labels {
+			if _, seeded := w.labelSeeds[k]; seeded {
+				continue
+			}
+			labels = append(labels, logs.Label{Name: k, Value: v})
 		}
-		meta = append(meta, logs.Label{Name: k, Value: v})
+		slices.SortFunc(labels, func(a, b logs.Label) int { return strings.Compare(a.Name, b.Name) })
 	}
-	slices.SortFunc(meta, func(a, b logs.Label) int { return strings.Compare(a.Name, b.Name) })
+	var meta logs.Labels
+	if !w.metaInit {
+		meta = slices.Clone(w.inMeta)
+	} else if n := len(w.meta) - len(w.metaSeeds); n > 0 {
+		meta = make(logs.Labels, 0, n)
+		for k, v := range w.meta {
+			if _, seeded := w.metaSeeds[k]; seeded {
+				continue
+			}
+			meta = append(meta, logs.Label{Name: k, Value: v})
+		}
+		slices.SortFunc(meta, func(a, b logs.Label) int { return strings.Compare(a.Name, b.Name) })
+	}
 	return Entry{TS: ts, Line: w.line, Labels: labels, Meta: meta}
 }
 
@@ -322,17 +440,12 @@ func (w *work) source(st *compiledStep) (string, error) {
 	return v, nil
 }
 
-// env builds the per-evaluation environment: the current state plus the
-// original dataset as stream. Maps are shared with work; expressions only
-// read them.
-func (w *work) env(dataset string) map[string]any {
-	return map[string]any{"line": w.line, "labels": w.labels, "meta": w.meta, "stream": dataset}
-}
-
 // run evaluates prog and converts every failure into a data error.
 func (w *work) run(prog *vm.Program, dataset string) (any, error) {
-	v := vm.VM{MemoryBudget: VMMemoryBudget}
-	out, err := v.Run(prog, w.env(dataset))
+	w.envMap["line"] = w.line
+	w.envMap["stream"] = dataset
+	w.exprVM.MemoryBudget = VMMemoryBudget
+	out, err := w.exprVM.Run(prog, w.envMap)
 	if err != nil {
 		return nil, dataErrf("expression failed: %v", err)
 	}
@@ -352,6 +465,10 @@ func (w *work) run(prog *vm.Program, dataset string) (any, error) {
 // error aborts the call (cancellation or an internal fault), and callers
 // must check err before using the outcome.
 func (c *Compiled) Apply(ctx context.Context, dataset string, in Entry) (out Entry, outcome Outcome, err error) {
+	return c.apply(ctx, dataset, in, true)
+}
+
+func (c *Compiled) apply(ctx context.Context, dataset string, in Entry, cloneUntouchedLabels bool) (out Entry, outcome Outcome, err error) {
 	if c.opts.ObserveExecution != nil {
 		start := time.Now()
 		defer func() {
@@ -366,14 +483,15 @@ func (c *Compiled) Apply(ctx context.Context, dataset string, in Entry) (out Ent
 	if err := ctx.Err(); err != nil {
 		return Entry{}, OutcomeKeep, fmt.Errorf("pipeline: %w", err)
 	}
-	w := newWork(c, in)
+	w := getWork(c, in)
+	defer putWork(w)
 
 	// Policy applies the first step's on_error to pre-step input faults.
 	policy := func(cs *compiledStep, err error) (Entry, Outcome, error) {
 		switch cs.onErr {
 		case OnErrorKeep:
 			w.markError(cs.spec.Type, err)
-			return w.entry(in.TS), OutcomeStop, nil
+			return w.entry(in.TS, cloneUntouchedLabels), OutcomeStop, nil
 		case OnErrorDrop:
 			return Entry{}, OutcomeDrop, nil
 		default:
@@ -447,7 +565,7 @@ func (c *Compiled) Apply(ctx context.Context, dataset string, in Entry) (out Ent
 			return fail(i, err)
 		}
 	}
-	return w.entry(in.TS), OutcomeKeep, nil
+	return w.entry(in.TS, cloneUntouchedLabels), OutcomeKeep, nil
 }
 
 // execParseJSON parses the step's source as a JSON object, flattening nested
@@ -456,49 +574,69 @@ func (c *Compiled) Apply(ctx context.Context, dataset string, in Entry) (out Ent
 // at the bound instead of being materialized first, and it checks ctx between
 // fields and containers.
 func (w *work) execParseJSON(ctx context.Context, cs *compiledStep) error {
-	return w.execParse(ctx, cs, func(ctx context.Context, src string) ([]extractedField, error) {
-		return parseJSONFields(ctx, src, int64(w.opts.MetaBytes), int64(w.opts.MetaValueBytes))
+	src, err := w.source(cs)
+	if err != nil {
+		return err
+	}
+	var commitErr error
+	parseErr := parseJSONFieldsWith(ctx, src, int64(w.opts.MetaBytes), int64(w.opts.MetaValueBytes), func(fields []extractedField) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		commitErr = w.execExtractPrevalidated(fields)
+		return nil
 	})
+	if parseErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return dataErrf("%v", parseErr)
+	}
+	return commitErr
 }
 
 // execParseLogfmt parses the step's source as logfmt. Pairs keep their source
 // order, so when two keys sanitize to the same name the later pair wins
 // (Loki sanitizes logfmt keys the same way, pkg/logql/log/parser.go:398).
 func (w *work) execParseLogfmt(ctx context.Context, cs *compiledStep) error {
-	return w.execParse(ctx, cs, func(_ context.Context, src string) ([]extractedField, error) {
-		pairs, err := parseLogfmt(src)
-		if err != nil {
-			return nil, err
-		}
-		fields := make([]extractedField, 0, len(pairs))
-		for _, p := range pairs {
-			fields = append(fields, extractedField{name: sanitizeName(p.Key), value: p.Value})
-		}
-		return fields, nil
-	})
-}
-
-// execParse reads the step's source and runs parse over it. Parse failures are
-// data errors (on_error applies); a canceled context is returned as-is so it
-// is never mistaken for a data error.
-func (w *work) execParse(ctx context.Context, cs *compiledStep, parse func(context.Context, string) ([]extractedField, error)) error {
 	src, err := w.source(cs)
 	if err != nil {
 		return err
 	}
-	fields, err := parse(ctx, src)
+	pairs, err := parseLogfmtInto(src, w.logfmtPairs)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
 		return dataErrf("%v", err)
 	}
-	// A cancellation that lands after a successful parse but before the
-	// commit must still be an operation error, not a data error.
+	w.logfmtPairs = pairs
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	fields := w.extractFields[:0]
+	for _, p := range pairs {
+		fields = append(fields, extractedField{name: sanitizeName(p.Key), value: p.Value})
+	}
+	w.extractFields = fields
 	return w.execExtract(cs, fields)
+}
+
+// execExtractPrevalidated commits fields that are already deduplicated,
+// sanitized, protected and individually bounded by MetaValueBytes (such as
+// parseJSONFields output).
+func (w *work) execExtractPrevalidated(fields []extractedField) error {
+	var delta int64
+	for _, f := range fields {
+		delta += int64(len(f.name)+len(f.value)) - w.metaCost(f.name)
+	}
+	if w.metaTotal+delta > int64(w.opts.MetaBytes) {
+		return dataErrf("metadata would exceed %d bytes", w.opts.MetaBytes)
+	}
+	for _, f := range fields {
+		w.setMeta(f.name, f.value)
+	}
+	return nil
 }
 
 // execExtract merges parsed fields into metadata. Names arrive sanitized and
@@ -510,12 +648,20 @@ func (w *work) execParse(ctx context.Context, cs *compiledStep, parse func(conte
 // validated and size-checked before any field is written: on failure the
 // metadata is exactly what it was before the step.
 func (w *work) execExtract(cs *compiledStep, fields []extractedField) error {
-	order := make([]string, 0, len(fields))
-	values := make(map[string]string, len(fields))
+	order := w.extractOrder[:0]
+	values := w.extractValues
+	if values == nil {
+		values = make(map[string]string, len(fields))
+		w.extractValues = values
+	} else {
+		clear(values)
+	}
 	for _, f := range fields {
 		name := protectName(f.name)
-		if err := validLabelNameErr(name); err != nil {
-			return dataErrf("extracted field %q is not a valid metadata name", f.name)
+		if !isCleanASCIIIdent(name) {
+			if err := validLabelNameErr(name); err != nil {
+				return dataErrf("extracted field %q is not a valid metadata name", f.name)
+			}
 		}
 		if int64(len(f.value)) > int64(w.opts.MetaValueBytes) {
 			return dataErrf("extracted field %q exceeds %d bytes", name, w.opts.MetaValueBytes)
@@ -525,6 +671,7 @@ func (w *work) execExtract(cs *compiledStep, fields []extractedField) error {
 		}
 		values[name] = f.value
 	}
+	w.extractOrder = order
 	var delta int64
 	for _, name := range order {
 		delta += int64(len(name)+len(values[name])) - w.metaCost(name)
@@ -548,18 +695,46 @@ func (w *work) execRegexExtract(cs *compiledStep) error {
 	if err != nil {
 		return err
 	}
-	loc := cs.re.FindSubmatchIndex([]byte(src))
+	loc := cs.re.FindStringSubmatchIndex(src)
 	if loc == nil {
 		return dataErrf("pattern does not match")
 	}
-	fields := make([]extractedField, 0, len(cs.re.SubexpNames()))
-	for i, name := range cs.re.SubexpNames() {
-		if name == "" || 2*i+1 >= len(loc) || loc[2*i] < 0 {
+	order := w.extractOrder[:0]
+	values := w.extractValues
+	if values == nil {
+		values = make(map[string]string, len(cs.extractGroups))
+		w.extractValues = values
+	} else {
+		clear(values)
+	}
+	for _, g := range cs.extractGroups {
+		if 2*g.idx+1 >= len(loc) || loc[2*g.idx] < 0 {
 			continue
 		}
-		fields = append(fields, extractedField{name: sanitizeName(name), value: src[loc[2*i]:loc[2*i+1]]})
+		if !g.valid {
+			return dataErrf("extracted field %q is not a valid metadata name", g.rawName)
+		}
+		val := src[loc[2*g.idx]:loc[2*g.idx+1]]
+		if int64(len(val)) > int64(w.opts.MetaValueBytes) {
+			return dataErrf("extracted field %q exceeds %d bytes", g.name, w.opts.MetaValueBytes)
+		}
+		if _, ok := values[g.name]; !ok {
+			order = append(order, g.name)
+		}
+		values[g.name] = val
 	}
-	return w.execExtract(cs, fields)
+	w.extractOrder = order
+	var delta int64
+	for _, name := range order {
+		delta += int64(len(name)+len(values[name])) - w.metaCost(name)
+	}
+	if w.metaTotal+delta > int64(w.opts.MetaBytes) {
+		return dataErrf("metadata would exceed %d bytes", w.opts.MetaBytes)
+	}
+	for _, name := range order {
+		w.setMeta(name, values[name])
+	}
+	return nil
 }
 
 // execRename moves one metadata field to another; a missing source is a
@@ -629,11 +804,48 @@ func (w *work) execRedact(cs *compiledStep) error {
 
 // redactString applies the replacement to src with limit as the exact output
 // bound. The match search itself is capped: the total capture-index budget
-// bounds the FindAllSubmatchIndex allocation before the size precheck runs.
+// bounds the match slice allocation before the size precheck runs, and the
+// replacement is materialized directly from the found match indexes in one
+// pass without running the regexp a second time.
 func (w *work) redactString(cs *compiledStep, src string, limit int64) (string, error) {
-	perMatch := 2 * (1 + len(cs.re.SubexpNames())) // ints per match
+	perMatch := 2 * (1 + cs.subexpCount) // ints per match
 	maxMatches := MaxMatchIndexes / perMatch
-	matches := cs.re.FindAllSubmatchIndex([]byte(src), maxMatches+1)
+	if cs.replaceLiteral {
+		matches := cs.re.FindAllStringIndex(src, maxMatches+1)
+		if len(matches) > maxMatches {
+			return "", dataErrf("redact match budget of %d indexes exceeded", MaxMatchIndexes)
+		}
+		if len(matches) == 0 {
+			return src, nil
+		}
+		replLen := int64(len(cs.replace))
+		var kept, out int64
+		prev := 0
+		for _, m := range matches {
+			kept += int64(m[0] - prev)
+			prev = m[1]
+			out += replLen
+			if kept+out > limit {
+				return "", dataErrf("redacted output would exceed %d bytes", limit)
+			}
+		}
+		kept += int64(len(src) - prev)
+		total := kept + out
+		if total > limit {
+			return "", dataErrf("redacted output would exceed %d bytes", limit)
+		}
+		var b strings.Builder
+		b.Grow(int(total))
+		prev = 0
+		for _, m := range matches {
+			b.WriteString(src[prev:m[0]])
+			b.WriteString(cs.replace)
+			prev = m[1]
+		}
+		b.WriteString(src[prev:])
+		return b.String(), nil
+	}
+	matches := cs.re.FindAllStringSubmatchIndex(src, maxMatches+1)
 	if len(matches) > maxMatches {
 		return "", dataErrf("redact match budget of %d indexes exceeded", MaxMatchIndexes)
 	}
@@ -653,15 +865,23 @@ func (w *work) redactString(cs *compiledStep, src string, limit int64) (string, 
 		}
 	}
 	kept += int64(len(src) - prev)
-	if kept+out > limit {
+	total := kept + out
+	if total > limit {
 		return "", dataErrf("redacted output would exceed %d bytes", limit)
 	}
-	res := cs.re.ReplaceAllString(src, cs.replace)
-	if int64(len(res)) > limit {
+	dst := make([]byte, 0, int(total))
+	prev = 0
+	for _, m := range matches {
+		dst = append(dst, src[prev:m[0]]...)
+		dst = cs.re.ExpandString(dst, cs.replace, src, m)
+		prev = m[1]
+	}
+	dst = append(dst, src[prev:]...)
+	if int64(len(dst)) > limit {
 		// The sizer's safety net: it must overestimate, never underestimate.
 		return "", dataErrf("redacted output would exceed %d bytes", limit)
 	}
-	return res, nil
+	return string(dst), nil
 }
 
 // expandLen returns the length of re.Expand applied to template with match m

@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/golang/snappy"
 
@@ -164,9 +165,11 @@ func writeAppendError(w http.ResponseWriter, err error) {
 // decodes JSON; every other parseable type (typically
 // "application/x-protobuf") is a snappy-block-compressed logproto.PushRequest.
 // A missing or unparseable Content-Type is a client error, as in Loki.
+var gzipReaderPool sync.Pool
+
 func (h *pushHandler) decode(r *http.Request) (*logs.PushRequest, error) {
 	limit := h.o.MaxRequestBytes
-	raw, err := readBounded(http.MaxBytesReader(nil, r.Body, limit), limit)
+	raw, err := readBoundedHint(http.MaxBytesReader(nil, r.Body, limit), limit, r.ContentLength)
 	if err != nil {
 		return nil, err
 	}
@@ -174,12 +177,19 @@ func (h *pushHandler) decode(r *http.Request) (*logs.PushRequest, error) {
 	case "", "identity", "snappy":
 		// Snappy is block compression decoded below for protobuf bodies.
 	case "gzip":
-		gz, err := gzip.NewReader(bytes.NewReader(raw))
+		br := bytes.NewReader(raw)
+		gz, _ := gzipReaderPool.Get().(*gzip.Reader)
+		if gz == nil {
+			gz, err = gzip.NewReader(br)
+		} else {
+			err = gz.Reset(br)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("ingest: gzip: %v", err)
 		}
-		defer gz.Close()
-		raw, err = readBounded(gz, limit)
+		raw, err = readBoundedHint(gz, limit, int64(len(raw))*2)
+		_ = gz.Close()
+		gzipReaderPool.Put(gz)
 		if err != nil {
 			return nil, err
 		}
@@ -216,14 +226,22 @@ const missingStreamsMsg = "error at least one valid stream is required for inges
 
 // readBounded reads all of r and fails once the data exceeds max bytes.
 func readBounded(r io.Reader, max int64) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, max+1))
+	return readBoundedHint(r, max, 0)
+}
+
+func readBoundedHint(r io.Reader, max, hint int64) ([]byte, error) {
+	var buf bytes.Buffer
+	if hint > 0 {
+		buf.Grow(int(min(hint, max)) + 1)
+	}
+	_, err := buf.ReadFrom(io.LimitReader(r, max+1))
 	if err != nil {
 		return nil, fmt.Errorf("ingest: reading request body: %v", err)
 	}
-	if int64(len(b)) > max {
+	if int64(buf.Len()) > max {
 		return nil, errTooLarge
 	}
-	return b, nil
+	return buf.Bytes(), nil
 }
 
 // validate checks every stream's labels and metadata and applies the

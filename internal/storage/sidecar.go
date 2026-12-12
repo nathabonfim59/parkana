@@ -34,7 +34,7 @@ func BuildSidecar(ctx context.Context, reader *Reader, params index.Params) ([]b
 		return nil, errors.New("storage: build sidecar: nil reader")
 	}
 	lineIdx := -1
-	for rec, err := range reader.Records(ctx) {
+	for rec, err := range reader.lineRecords(ctx) {
 		if err != nil {
 			return nil, fmt.Errorf("storage: build sidecar: %w", err)
 		}

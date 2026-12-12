@@ -93,49 +93,141 @@ func Merge(ctx context.Context, w io.Writer, inputs []*Reader, promoted []string
 	dedup := newMergeDedup(merged, promoted)
 	for heads.Len() > 0 {
 		cursor := heap.Pop(&heads).(*mergeCursor)
-		dedup.beginRun(cursor.timestamp)
-
-		// Emit the cursor's current run of equal timestamps. Runs may exceed
-		// the output batch capacity, so they are emitted in bounded chunks
-		// while the cursor stays out of the heap. Exact duplicates of earlier
-		// rows in the global run are skipped, keeping each contiguous span of
-		// survivors one batch.add slice.
-		runEnd := cursor.row + 1
-		for runEnd < cursor.rec.NumRows() && cursor.ts.IsValid(int(runEnd)) && cursor.ts.Value(int(runEnd)) == cursor.timestamp {
-			runEnd++
+		hasNext := heads.Len() > 0
+		var nextTS arrow.Timestamp
+		if hasNext {
+			nextTS = heads[0].timestamp
 		}
-		for cursor.row < runEnd {
-			if err := ctx.Err(); err != nil {
-				return FileStats{}, fmt.Errorf("storage: merge: %w", err)
+
+		if (hasNext && cursor.timestamp == nextTS) || (dedup.hasLast && dedup.last == cursor.timestamp) {
+			dedup.beginRun(cursor.timestamp)
+
+			// Emit the cursor's current run of equal timestamps. Runs may exceed
+			// the output batch capacity, so they are emitted in bounded chunks
+			// while the cursor stays out of the heap. Exact duplicates of earlier
+			// rows in the global run are skipped, keeping each contiguous span of
+			// survivors one batch.add slice.
+			runEnd := cursor.row + 1
+			for runEnd < cursor.rec.NumRows() && cursor.ts.IsValid(int(runEnd)) && cursor.ts.Value(int(runEnd)) == cursor.timestamp {
+				runEnd++
 			}
-			if batch.rows >= mergeBatchRows {
-				if err := batch.flush(writer); err != nil {
-					return FileStats{}, err
+			for cursor.row < runEnd {
+				if err := ctx.Err(); err != nil {
+					return FileStats{}, fmt.Errorf("storage: merge: %w", err)
 				}
+				if batch.rows >= mergeBatchRows {
+					if err := batch.flush(writer); err != nil {
+						return FileStats{}, err
+					}
+				}
+				limit := min(runEnd, cursor.row+mergeBatchRows-batch.rows)
+				spanStart := cursor.row
+				for row := cursor.row; row < limit; row++ {
+					dup, err := dedup.check(cursor, row)
+					if err != nil {
+						return FileStats{}, err
+					}
+					if !dup {
+						continue
+					}
+					if row > spanStart {
+						if err := batch.add(cursor, spanStart, row); err != nil {
+							return FileStats{}, err
+						}
+					}
+					spanStart = row + 1
+				}
+				if limit > spanStart {
+					if err := batch.add(cursor, spanStart, limit); err != nil {
+						return FileStats{}, err
+					}
+				}
+				cursor.row = limit
 			}
-			limit := min(runEnd, cursor.row+mergeBatchRows-batch.rows)
-			spanStart := cursor.row
-			for row := cursor.row; row < limit; row++ {
-				dup, err := dedup.check(cursor, row)
-				if err != nil {
-					return FileStats{}, err
+		} else {
+			// cursor.timestamp is strictly before every other input's head
+			// timestamp (or cursor is the sole remaining input) and differs
+			// from dedup.last. Fast-forward contiguous spans strictly before
+			// nextTS so we slice once per batch instead of once per row, and
+			// skip dedup key encoding for timestamps proven unique.
+			numRows := cursor.rec.NumRows()
+			for cursor.row < numRows {
+				if err := ctx.Err(); err != nil {
+					return FileStats{}, fmt.Errorf("storage: merge: %w", err)
 				}
-				if !dup {
-					continue
+				if batch.rows >= mergeBatchRows {
+					if err := batch.flush(writer); err != nil {
+						return FileStats{}, err
+					}
+				}
+				limit := min(numRows, cursor.row+mergeBatchRows-batch.rows)
+				spanStart := cursor.row
+				row := cursor.row
+				stoppedAtNext := false
+				for ; row < limit; row++ {
+					if (row-cursor.row)&255 == 0 {
+						if err := ctx.Err(); err != nil {
+							return FileStats{}, fmt.Errorf("storage: merge: %w", err)
+						}
+					}
+					var ts arrow.Timestamp
+					if row == cursor.row {
+						ts = cursor.timestamp
+					} else {
+						if !cursor.ts.IsValid(int(row)) {
+							return FileStats{}, fmt.Errorf("storage: merge input %d: null %q at record row %d", cursor.input, schema.ColTS, row)
+						}
+						ts = cursor.ts.Value(int(row))
+						if ts < cursor.last {
+							return FileStats{}, fmt.Errorf("storage: merge input %d: %q is not ascending", cursor.input, schema.ColTS)
+						}
+						if hasNext && ts >= nextTS {
+							stoppedAtNext = true
+							break
+						}
+						cursor.timestamp = ts
+					}
+					sameAsPrev := dedup.hasLast && dedup.last == ts
+					canHaveNextSame := row+1 == numRows || (cursor.ts.IsValid(int(row+1)) && cursor.ts.Value(int(row+1)) == ts)
+					cursor.last = ts
+					cursor.hasLast = true
+					if !sameAsPrev && !canHaveNextSame {
+						dedup.advanceUnique(ts)
+						continue
+					}
+					dedup.beginRun(ts)
+					dup, err := dedup.check(cursor, row)
+					if err != nil {
+						return FileStats{}, err
+					}
+					if !dup {
+						continue
+					}
+					if row > spanStart {
+						if err := batch.add(cursor, spanStart, row); err != nil {
+							return FileStats{}, err
+						}
+					}
+					spanStart = row + 1
 				}
 				if row > spanStart {
 					if err := batch.add(cursor, spanStart, row); err != nil {
 						return FileStats{}, err
 					}
 				}
-				spanStart = row + 1
-			}
-			if limit > spanStart {
-				if err := batch.add(cursor, spanStart, limit); err != nil {
-					return FileStats{}, err
+				cursor.row = row
+				if stoppedAtNext {
+					break
+				}
+				if cursor.row < numRows {
+					if err := cursor.setTimestamp(); err != nil {
+						return FileStats{}, err
+					}
+					if hasNext && cursor.timestamp >= nextTS {
+						break
+					}
 				}
 			}
-			cursor.row = limit
 		}
 		if cursor.row == cursor.rec.NumRows() {
 			if err := cursor.advance(); err != nil {
@@ -439,6 +531,11 @@ func (b *mergeBatch) flush(writer *Writer) error {
 		}
 	}()
 	for i, runs := range b.columns {
+		if len(runs) == 1 {
+			runs[0].Retain()
+			cols[i] = runs[0]
+			continue
+		}
 		col, err := array.Concatenate(runs, memory.DefaultAllocator)
 		if err != nil {
 			return fmt.Errorf("storage: merge column %q: %w", b.schema.Field(i).Name, err)

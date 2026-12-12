@@ -8,6 +8,7 @@ import (
 	"iter"
 	"slices"
 
+	"github.com/nathabonfim59/parkana/internal/logs"
 	"github.com/nathabonfim59/parkana/internal/plan"
 	"github.com/nathabonfim59/parkana/internal/tenant"
 )
@@ -240,6 +241,9 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 	}
 	sums := make(map[key]*bucketAccum)
 	matches := make(map[string][]*Compiled)
+	var lastLabels logs.Labels
+	var lastLabelsKey string
+	hasLastLabels := false
 	for r, err := range s.raw.Select(ctx, raw) {
 		if err != nil {
 			yield(plan.Bucket{}, err)
@@ -266,7 +270,16 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 			continue
 		}
 		start := agg.Start(out.TS)
-		k := key{start: start.UnixMicro(), labels: out.Labels.String()}
+		var labelsKey string
+		if hasLastLabels && slices.Equal(out.Labels, lastLabels) {
+			labelsKey = lastLabelsKey
+		} else {
+			labelsKey = out.Labels.String()
+			lastLabels = slices.Clone(out.Labels)
+			lastLabelsKey = labelsKey
+			hasLastLabels = true
+		}
+		k := key{start: start.UnixMicro(), labels: labelsKey}
 		if agg.IncludeMeta {
 			k.meta = out.Meta.String()
 		}
@@ -275,7 +288,12 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 			// The raw source may reuse row label/meta backing arrays between
 			// yields, and even untouched rows are retained here: the buckets
 			// must own their slices.
-			b = &bucketAccum{Start: start, Labels: slices.Clone(out.Labels)}
+			b = &bucketAccum{
+				Start:     start,
+				Labels:    slices.Clone(out.Labels),
+				labelsKey: k.labels,
+				metaKey:   k.meta,
+			}
 			if agg.IncludeMeta {
 				b.Meta = slices.Clone(out.Meta)
 			}
@@ -288,23 +306,23 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 		yield(plan.Bucket{}, fmt.Errorf("pipeline: read: %w", err))
 		return
 	}
-	out := make([]plan.Bucket, 0, len(sums))
+	out := make([]*bucketAccum, 0, len(sums))
 	for _, b := range sums {
-		out = append(out, b.Bucket)
+		out = append(out, b)
 	}
 	// The order is plan.MemSource's, part of the Source contract: direct
 	// Labels.String / Meta.String comparisons put the empty metadata set "{}"
 	// after every non-empty set.
-	slices.SortFunc(out, func(a, b plan.Bucket) int {
-		return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.Labels.String(), b.Labels.String()),
-			cmp.Compare(a.Meta.String(), b.Meta.String()))
+	slices.SortFunc(out, func(a, b *bucketAccum) int {
+		return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.labelsKey, b.labelsKey),
+			cmp.Compare(a.metaKey, b.metaKey))
 	})
 	for _, b := range out {
 		if err := ctx.Err(); err != nil {
 			yield(plan.Bucket{}, fmt.Errorf("pipeline: read: %w", err))
 			return
 		}
-		if !yield(b, nil) {
+		if !yield(b.Bucket, nil) {
 			return
 		}
 	}
@@ -317,6 +335,8 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 // embedded so the accumulated value converts directly.
 type bucketAccum struct {
 	plan.Bucket
+	labelsKey string
+	metaKey   string
 }
 
 // transformRow runs r through the read pipelines matching its original dataset
@@ -357,7 +377,7 @@ func (s *readSource) transformRow(ctx context.Context, snap Snapshot, matched ma
 // internal fault) propagates with errors.Is intact.
 func applyRead(ctx context.Context, matched []*Compiled, dataset string, in Entry) (Entry, bool, error) {
 	for _, c := range matched {
-		next, outcome, err := c.Apply(ctx, dataset, in)
+		next, outcome, err := c.apply(ctx, dataset, in, false)
 		if err != nil {
 			if rej, ok := errors.AsType[*RejectError](err); ok {
 				return Entry{}, false, fmt.Errorf("pipeline: read pipeline %q rejected the query: %w", c.Name(), rej)

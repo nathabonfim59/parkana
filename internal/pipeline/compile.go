@@ -197,6 +197,15 @@ type Compiled struct {
 	// observe missing labels and metadata as empty strings.
 	envLabels map[string]struct{}
 	envMeta   map[string]struct{}
+
+	// Precomputed execution flags and sorted seed keys so Apply can skip
+	// building unused maps and iterate slices instead of maps.
+	envLabelKeys  []string
+	envMetaKeys   []string
+	mutatesLabels bool
+	usesLabels    bool
+	usesMeta      bool
+	usesExpr      bool
 }
 
 // Name returns the definition's name.
@@ -213,6 +222,14 @@ func (c *Compiled) Selector() string { return c.selector }
 // and pass the result to every Apply of the request or query.
 func (c *Compiled) DatasetOf(l logs.Labels) string { return l.StreamName(c.opts.StreamLabels) }
 
+// regexExtractGroup is one precomputed named capture group for regex_extract.
+type regexExtractGroup struct {
+	idx     int
+	rawName string // sanitized name (for error reporting if invalid)
+	name    string // protectName(sanitized)
+	valid   bool
+}
+
 // compiledStep is one compiled step: the spec plus its compiled artifacts.
 type compiledStep struct {
 	spec  Step
@@ -226,11 +243,18 @@ type compiledStep struct {
 	value *vm.Program
 	// re is regex_extract's or redact's compiled pattern.
 	re *regexp.Regexp
+	// subexpCount is len(re.SubexpNames()), precomputed to avoid repeated
+	// slice lookups on every entry.
+	subexpCount int
+	// extractGroups holds precomputed named capture metadata for regex_extract.
+	extractGroups []regexExtractGroup
 	// fromMeta is the metadata source field of the parse steps; "" means the
 	// line.
 	fromMeta string
 	// replace is redact's replacement (default applied).
 	replace string
+	// replaceLiteral is true when replace contains no '$' expansion syntax.
+	replaceLiteral bool
 	// targetMeta is redact's metadata target; "" means the line.
 	targetMeta string
 }
@@ -263,7 +287,39 @@ func Compile(def Definition, opts CompileOptions) (*Compiled, error) {
 			return nil, fmt.Errorf("pipeline: step %d (%s): %w", i+1, s.Type, err)
 		}
 		c.steps = append(c.steps, *cs)
+		if cs.when != nil || cs.dropIf != nil || cs.value != nil {
+			c.usesExpr = true
+		}
+		switch cs.spec.Type {
+		case StepPromote, StepSetStream:
+			c.mutatesLabels = true
+			if cs.spec.From != "" {
+				c.usesMeta = true
+			}
+		case StepParseJSON, StepParseLogfmt, StepRegexExtract, StepRename:
+			c.usesMeta = true
+		case StepRedact:
+			if cs.targetMeta != "" {
+				c.usesMeta = true
+			}
+		}
 	}
+	if len(c.envLabels) > 0 {
+		c.envLabelKeys = make([]string, 0, len(c.envLabels))
+		for k := range c.envLabels {
+			c.envLabelKeys = append(c.envLabelKeys, k)
+		}
+		slices.Sort(c.envLabelKeys)
+	}
+	if len(c.envMeta) > 0 {
+		c.envMetaKeys = make([]string, 0, len(c.envMeta))
+		for k := range c.envMeta {
+			c.envMetaKeys = append(c.envMetaKeys, k)
+		}
+		slices.Sort(c.envMetaKeys)
+		c.usesMeta = true
+	}
+	c.usesLabels = c.mutatesLabels || len(c.envLabels) > 0
 	return c, nil
 }
 
@@ -298,16 +354,27 @@ func compileStep(s Step, stage Stage, opts CompileOptions, a *analyzer, promoted
 		if err != nil {
 			return nil, err
 		}
-		names := 0
-		for _, name := range re.SubexpNames() {
-			if name != "" {
-				names++
+		subexpNames := re.SubexpNames()
+		groups := make([]regexExtractGroup, 0, len(subexpNames))
+		for idx, name := range subexpNames {
+			if name == "" {
+				continue
 			}
+			san := sanitizeName(name)
+			prot := protectName(san)
+			groups = append(groups, regexExtractGroup{
+				idx:     idx,
+				rawName: san,
+				name:    prot,
+				valid:   validLabelNameErr(prot) == nil,
+			})
 		}
-		if names == 0 {
+		if len(groups) == 0 {
 			return nil, fmt.Errorf("pattern has no named capture group (use (?P<name>...))")
 		}
 		cs.re = re
+		cs.subexpCount = len(subexpNames)
+		cs.extractGroups = groups
 	case StepRename:
 		if err := validLabelNameErr(s.From); err != nil {
 			return nil, fmt.Errorf("from %q: %w", s.From, err)
@@ -321,10 +388,12 @@ func compileStep(s Step, stage Stage, opts CompileOptions, a *analyzer, promoted
 			return nil, err
 		}
 		cs.re = re
+		cs.subexpCount = len(re.SubexpNames())
 		cs.replace = "***"
 		if s.Replace != nil {
 			cs.replace = *s.Replace
 		}
+		cs.replaceLiteral = !strings.Contains(cs.replace, "$")
 		if len(cs.replace) > MaxReplaceBytes {
 			return nil, fmt.Errorf("replacement exceeds %d bytes", MaxReplaceBytes)
 		}

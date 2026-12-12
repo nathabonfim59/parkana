@@ -101,8 +101,9 @@ func transformRequest(ctx context.Context, snap Snapshot, streamLabels []string,
 		return req, nil
 	}
 	type streamPlan struct {
-		dataset string
-		matched []*Compiled
+		dataset       string
+		matched       []*Compiled
+		mutatesLabels bool
 	}
 	plans := make([]streamPlan, len(req.Streams))
 	matchedAny := false
@@ -112,7 +113,14 @@ func transformRequest(ctx context.Context, snap Snapshot, streamLabels []string,
 		}
 		dataset := req.Streams[i].Labels.StreamName(streamLabels)
 		matched := snap.For(StageIngest, dataset)
-		plans[i] = streamPlan{dataset: dataset, matched: matched}
+		mutLabels := false
+		for _, c := range matched {
+			if c.mutatesLabels {
+				mutLabels = true
+				break
+			}
+		}
+		plans[i] = streamPlan{dataset: dataset, matched: matched, mutatesLabels: mutLabels}
 		matchedAny = matchedAny || len(matched) > 0
 	}
 	// An unmatched request (or one for a tenant with definitions that do not
@@ -130,6 +138,53 @@ func transformRequest(ctx context.Context, snap Snapshot, streamLabels []string,
 	for si := range req.Streams {
 		st := &req.Streams[si]
 		plan := &plans[si]
+		if !plan.mutatesLabels {
+			// None of the matched pipelines can alter labels, so every
+			// surviving entry of this stream maps to the same output stream.
+			oi := -1
+			for ei := range st.Entries {
+				if err := contextErr(ctx); err != nil {
+					return nil, err
+				}
+				e := &st.Entries[ei]
+				entry, drop, err := applyEntry(ctx, plan.matched, plan.dataset, Entry{
+					TS:     e.Timestamp,
+					Line:   e.Line,
+					Labels: st.Labels,
+					Meta:   e.Metadata,
+				}, false)
+				if err != nil {
+					return nil, err
+				}
+				if drop {
+					continue
+				}
+				if len(plan.matched) == 0 {
+					entry.Meta = slices.Clone(entry.Meta)
+				}
+				if oi < 0 {
+					key := st.Labels.String()
+					var ok bool
+					oi, ok = index[key]
+					if !ok {
+						oi = len(out.Streams)
+						index[key] = oi
+						out.Streams = append(out.Streams, logs.Stream{
+							Labels:  slices.Clone(st.Labels),
+							Entries: make([]logs.Entry, 0, len(st.Entries)-ei),
+						})
+					}
+				}
+				out.Streams[oi].Entries = append(out.Streams[oi].Entries, logs.Entry{
+					Timestamp: entry.TS,
+					Line:      entry.Line,
+					Metadata:  entry.Meta,
+				})
+			}
+			continue
+		}
+		var lastLabels logs.Labels
+		lastOI := -1
 		for ei := range st.Entries {
 			if err := contextErr(ctx); err != nil {
 				return nil, err
@@ -140,26 +195,34 @@ func transformRequest(ctx context.Context, snap Snapshot, streamLabels []string,
 				Line:   e.Line,
 				Labels: st.Labels,
 				Meta:   e.Metadata,
-			})
+			}, false)
 			if err != nil {
 				return nil, err
 			}
 			if drop {
 				continue
 			}
-			if len(plan.matched) == 0 {
-				// This row passed through untouched while another stream was
-				// transformed. Apply never ran, so its slices still alias the
-				// input; clone them before exposing them in a new request.
-				entry.Labels = slices.Clone(entry.Labels)
-				entry.Meta = slices.Clone(entry.Meta)
-			}
-			key := entry.Labels.String()
-			oi, ok := index[key]
-			if !ok {
-				oi = len(out.Streams)
-				index[key] = oi
-				out.Streams = append(out.Streams, logs.Stream{Labels: entry.Labels})
+			var oi int
+			if lastOI >= 0 && slices.Equal(entry.Labels, lastLabels) {
+				oi = lastOI
+			} else {
+				key := entry.Labels.String()
+				var ok bool
+				oi, ok = index[key]
+				if !ok {
+					oi = len(out.Streams)
+					index[key] = oi
+					lbls := entry.Labels
+					if len(lbls) > 0 && len(st.Labels) > 0 && &lbls[0] == &st.Labels[0] {
+						lbls = slices.Clone(lbls)
+					}
+					out.Streams = append(out.Streams, logs.Stream{
+						Labels:  lbls,
+						Entries: make([]logs.Entry, 0, len(st.Entries)-ei),
+					})
+				}
+				lastLabels = out.Streams[oi].Labels
+				lastOI = oi
 			}
 			out.Streams[oi].Entries = append(out.Streams[oi].Entries, logs.Entry{
 				Timestamp: entry.TS,
@@ -177,9 +240,9 @@ func transformRequest(ctx context.Context, snap Snapshot, streamLabels []string,
 // an error wrapping ingest.ErrRejected; every other error (cancellation, an
 // internal fault) is passed through with errors.Is intact and is NOT a
 // rejection.
-func applyEntry(ctx context.Context, matched []*Compiled, dataset string, cur Entry) (Entry, bool, error) {
+func applyEntry(ctx context.Context, matched []*Compiled, dataset string, cur Entry, cloneUntouchedLabels bool) (Entry, bool, error) {
 	for _, c := range matched {
-		next, outcome, err := c.Apply(ctx, dataset, cur)
+		next, outcome, err := c.apply(ctx, dataset, cur, cloneUntouchedLabels)
 		if err != nil {
 			if rej, ok := errors.AsType[*RejectError](err); ok {
 				return Entry{}, false, fmt.Errorf("%w: %w", ingest.ErrRejected, rej)

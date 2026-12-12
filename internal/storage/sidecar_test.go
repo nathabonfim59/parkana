@@ -381,7 +381,9 @@ func TestBuildSidecarReaderFailures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("file.NewParquetReader: %v", err)
 		}
-		chunk, err := pf.MetaData().RowGroup(0).ColumnChunk(0)
+		// Corrupt the line column's first data page (column 1 in the base schema)
+		// because BuildSidecar projects only the line column.
+		chunk, err := pf.MetaData().RowGroup(0).ColumnChunk(1)
 		if err != nil {
 			t.Fatalf("ColumnChunk: %v", err)
 		}
