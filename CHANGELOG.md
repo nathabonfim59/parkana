@@ -3,7 +3,31 @@
 All notable changes to Parkana are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.2.2 - 2026-12-11
+
+### Performance
+
+- Pipelines run 2x to 3.9x faster with 60% to 82% fewer allocations across
+  `parse_json`, `parse_logfmt`, `redact`, `regex_extract`, ingest batch
+  transforms and read-stage `Select` and `Aggregate`. Execution pools
+  per-entry state and JSON decoders, initializes label and metadata maps
+  lazily, replaces the double regexp pass in `redact` with single-pass
+  expansion, and caches unchanged stream label sets across batch entries.
+- Parquet k-way merge in `storage.Merge` fast-forwards contiguous
+  non-overlapping spans instead of slicing one row per timestamp, skips dedup
+  encoding for proven-unique timestamps, and skips `array.Concatenate` on
+  single-run batches. On the 67 MB four-stream Boat ingest runtime profile,
+  merge time drops 4.08x, total flush-through-upload wall time drops 2.36x
+  (56.82 to 134.21 MB/s), and total allocations drop 8.17x.
+- Search sidecar builds (`storage.BuildSidecar`) project only the `line`
+  Parquet leaf column and inline the primary `gramSet` slot check with a
+  `uint32` rolling fast path for `N=4`, speeding up sidecar builds 1.96x
+  (201.56 to 394.13 MB/s) with 3.63x fewer allocations.
+- Loki JSON push decoding streams directly through a pooled
+  `jsontext.Decoder` instead of two-pass unmarshaling, protobuf decoding
+  avoids per-entry pointer escapes and sorts metadata in place, gzip readers
+  are pooled, and memtable admission hoists typed Arrow builders per batch
+  (4.09x fewer allocations in `BenchmarkA5PushJSON`).
 
 ### Documentation
 
