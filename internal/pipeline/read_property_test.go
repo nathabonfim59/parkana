@@ -97,7 +97,7 @@ func readRowKey(r plan.Row) string {
 
 // readBucketKey renders a bucket for comparison.
 func readBucketKey(b plan.Bucket) string {
-	return fmt.Sprintf("%d|%s|%s|%d/%d", b.Start.UnixMicro(), b.Labels, b.Meta, b.Count, b.Bytes)
+	return fmt.Sprintf("%d|%s|%s|%t|%d/%d", b.Start.UnixMicro(), b.Labels, b.Meta, b.HasOmittedMeta, b.Count, b.Bytes)
 }
 
 // readBucketKeys renders buckets in their output order: bucket order is part
@@ -171,13 +171,24 @@ func refLineMatches(filters []plan.LineFilter, line string) bool {
 	return true
 }
 
-// refSelect is the eager reference Select: read raw rows without filters or
-// limit, transform, filter, then apply the limit in raw order. raw must be the
-// unwrapped source.
+// refEntryEqualMatches applies the selection's entry equalities to a transformed row.
+func refEntryEqualMatches(eqs []plan.EntryEqual, r plan.Row) bool {
+	for _, eq := range eqs {
+		if !eq.Matches(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// refSelect is the eager reference Select: read raw rows without filters,
+// entry equalities or limit, transform, filter, then apply the limit in raw
+// order. raw must be the unwrapped source.
 func refSelect(t *testing.T, ctx context.Context, raw plan.Source, rules []refRule, streamLabels []string, sel plan.Selection) []plan.Row {
 	t.Helper()
 	rawSel := sel
 	rawSel.LineFilters = nil
+	rawSel.EntryEqual = nil
 	rawSel.Limit = 0
 	var out []plan.Row
 	for r, err := range raw.Select(ctx, rawSel) {
@@ -185,7 +196,7 @@ func refSelect(t *testing.T, ctx context.Context, raw plan.Source, rules []refRu
 			t.Fatalf("reference raw select: %v", err)
 		}
 		r, keep := refApplyRow(rules, streamLabels, r)
-		if !keep || !refLineMatches(sel.LineFilters, r.Line) {
+		if !keep || !refLineMatches(sel.LineFilters, r.Line) || !refEntryEqualMatches(sel.EntryEqual, r) {
 			continue
 		}
 		out = append(out, r)
@@ -203,10 +214,12 @@ func refAggregate(t *testing.T, ctx context.Context, raw plan.Source, rules []re
 	t.Helper()
 	rawSel := sel
 	rawSel.LineFilters = nil
+	rawSel.EntryEqual = nil
 	rawSel.Limit = 0
 	type key struct {
 		start        int64
 		labels, meta string
+		omitted      bool
 	}
 	sums := make(map[key]*plan.Bucket)
 	for r, err := range raw.Select(ctx, rawSel) {
@@ -214,19 +227,20 @@ func refAggregate(t *testing.T, ctx context.Context, raw plan.Source, rules []re
 			t.Fatalf("reference raw select: %v", err)
 		}
 		r, keep := refApplyRow(rules, streamLabels, r)
-		if !keep || !refLineMatches(sel.LineFilters, r.Line) {
+		if !keep || !refLineMatches(sel.LineFilters, r.Line) || !refEntryEqualMatches(sel.EntryEqual, r) {
 			continue
 		}
 		start := agg.Start(r.TS)
-		k := key{start: start.UnixMicro(), labels: r.Labels.String()}
+		meta, omitted := agg.ProjectMeta(r.Meta)
+		k := key{start: start.UnixMicro(), labels: r.Labels.String(), omitted: omitted}
 		if agg.IncludeMeta {
-			k.meta = r.Meta.String()
+			k.meta = meta.String()
 		}
 		b := sums[k]
 		if b == nil {
-			b = &plan.Bucket{Start: start, Labels: slices.Clone(r.Labels)}
+			b = &plan.Bucket{Start: start, Labels: slices.Clone(r.Labels), HasOmittedMeta: omitted}
 			if agg.IncludeMeta {
-				b.Meta = slices.Clone(r.Meta)
+				b.Meta = slices.Clone(meta)
 			}
 			sums[k] = b
 		}
@@ -244,7 +258,17 @@ func refAggregate(t *testing.T, ctx context.Context, raw plan.Source, rules []re
 	markerRows := make([]plan.Row, 0, len(sums))
 	var first, last time.Time
 	for _, b := range sums {
-		markerRows = append(markerRows, plan.Row{TS: b.Start, Labels: b.Labels, Meta: b.Meta})
+		meta := b.Meta
+		if b.HasOmittedMeta {
+			// Inject a synthetic key outside agg.MetaKeys so MemSource preserves HasOmittedMeta.
+			m := make(map[string]string, len(meta)+1)
+			for _, l := range meta {
+				m[l.Name] = l.Value
+			}
+			m["__ref_omitted_marker__"] = "1"
+			meta = logs.FromMap(m)
+		}
+		markerRows = append(markerRows, plan.Row{TS: b.Start, Labels: b.Labels, Meta: meta})
 		if first.IsZero() || b.Start.Before(first) {
 			first = b.Start
 		}
@@ -265,7 +289,7 @@ func refAggregate(t *testing.T, ctx context.Context, raw plan.Source, rules []re
 		if err != nil {
 			t.Fatalf("reference marker aggregate: %v", err)
 		}
-		k := key{start: b.Start.UnixMicro(), labels: b.Labels.String()}
+		k := key{start: b.Start.UnixMicro(), labels: b.Labels.String(), omitted: b.HasOmittedMeta}
 		if agg.IncludeMeta {
 			k.meta = b.Meta.String()
 		}

@@ -141,15 +141,17 @@ func (s *readSource) Select(ctx context.Context, sel plan.Selection) iter.Seq2[p
 	}
 }
 
-// rawSelect is Select's transformed path: raw rows without line filters or
-// limit, pipelines then filters then limit over the transformed rows. yield is
-// the caller's; raw is the wrapped source.
+// rawSelect is Select's transformed path: raw rows without line filters,
+// entry equalities or limit, pipelines then filters then limit over the
+// transformed rows. yield is the caller's; raw is the wrapped source.
 func (s *readSource) rawSelect(ctx context.Context, snap Snapshot, sel plan.Selection, yield func(plan.Row, error) bool) {
 	// The conservative tenant-wide scan: keep tenant, time range, matchers and
-	// direction, drop every line filter and the limit. Filters must see the
-	// transformed line, and dropped rows must not consume the limit.
+	// direction, drop every line filter, entry equality and the limit. Filters
+	// must see the transformed line and metadata, and dropped rows must not
+	// consume the limit.
 	raw := sel
 	raw.LineFilters = nil
+	raw.EntryEqual = nil
 	raw.Limit = 0
 	matches := make(map[string][]*Compiled)
 	emitted := 0
@@ -174,7 +176,7 @@ func (s *readSource) rawSelect(ctx context.Context, snap Snapshot, sel plan.Sele
 			yield(plan.Row{}, fmt.Errorf("pipeline: read: %w", err))
 			return
 		}
-		if !keep || !lineMatches(sel.LineFilters, out.Line) {
+		if !keep || !lineMatches(sel.LineFilters, out.Line) || !entryEqualMatches(sel.EntryEqual, out) {
 			continue
 		}
 		if !yield(out, nil) {
@@ -226,18 +228,20 @@ func (s *readSource) Aggregate(ctx context.Context, sel plan.Selection, agg plan
 
 // rawAggregate is Aggregate's transformed path. It never calls raw Aggregate
 // (that would pre-group untransformed rows); it scans raw rows without line
-// filters or limit, transforms and filters them, and groups by
-// BucketAgg.Start(row.TS), the immutable stream labels and, when asked, the
+// filters, entry equalities or limit, transforms and filters them, and groups
+// by BucketAgg.Start(row.TS), the immutable stream labels and, when asked, the
 // transformed metadata. Count increments once per surviving raw row — the raw
 // source already removed stored duplicates, and rows a rewrite makes equal
 // stay distinct — and Bytes sums the transformed line's byte length.
 func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.Selection, agg plan.BucketAgg, yield func(plan.Bucket, error) bool) {
 	raw := sel
 	raw.LineFilters = nil
+	raw.EntryEqual = nil
 	raw.Limit = 0
 	type key struct {
 		start        int64
 		labels, meta string
+		omitted      bool
 	}
 	sums := make(map[key]*bucketAccum)
 	matches := make(map[string][]*Compiled)
@@ -266,7 +270,7 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 			yield(plan.Bucket{}, fmt.Errorf("pipeline: read: %w", err))
 			return
 		}
-		if !keep || !lineMatches(sel.LineFilters, out.Line) {
+		if !keep || !lineMatches(sel.LineFilters, out.Line) || !entryEqualMatches(sel.EntryEqual, out) {
 			continue
 		}
 		start := agg.Start(out.TS)
@@ -279,9 +283,10 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 			lastLabelsKey = labelsKey
 			hasLastLabels = true
 		}
-		k := key{start: start.UnixMicro(), labels: labelsKey}
+		meta, omitted := agg.ProjectMeta(out.Meta)
+		k := key{start: start.UnixMicro(), labels: labelsKey, omitted: omitted}
 		if agg.IncludeMeta {
-			k.meta = out.Meta.String()
+			k.meta = meta.String()
 		}
 		b := sums[k]
 		if b == nil {
@@ -289,13 +294,16 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 			// yields, and even untouched rows are retained here: the buckets
 			// must own their slices.
 			b = &bucketAccum{
-				Start:     start,
-				Labels:    slices.Clone(out.Labels),
+				Bucket: plan.Bucket{
+					Start:          start,
+					Labels:         slices.Clone(out.Labels),
+					HasOmittedMeta: omitted,
+				},
 				labelsKey: k.labels,
 				metaKey:   k.meta,
 			}
 			if agg.IncludeMeta {
-				b.Meta = slices.Clone(out.Meta)
+				b.Meta = slices.Clone(meta)
 			}
 			sums[k] = b
 		}
@@ -315,7 +323,7 @@ func (s *readSource) rawAggregate(ctx context.Context, snap Snapshot, sel plan.S
 	// after every non-empty set.
 	slices.SortFunc(out, func(a, b *bucketAccum) int {
 		return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.labelsKey, b.labelsKey),
-			cmp.Compare(a.metaKey, b.metaKey))
+			cmp.Compare(a.metaKey, b.metaKey), cmpBool(a.HasOmittedMeta, b.HasOmittedMeta))
 	})
 	for _, b := range out {
 		if err := ctx.Err(); err != nil {
@@ -403,4 +411,24 @@ func lineMatches(filters []plan.LineFilter, line string) bool {
 		}
 	}
 	return true
+}
+
+// entryEqualMatches reports whether r passes every entry equality predicate.
+func entryEqualMatches(eqs []plan.EntryEqual, r plan.Row) bool {
+	for _, eq := range eqs {
+		if !eq.Matches(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func cmpBool(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if !a {
+		return -1
+	}
+	return 1
 }

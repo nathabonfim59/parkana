@@ -167,6 +167,10 @@ func selSig(sel plan.Selection) string {
 	for _, f := range sel.LineFilters {
 		fmt.Fprintf(&b, "%s,", f.String())
 	}
+	fmt.Fprintf(&b, "] entry_equal=[")
+	for _, eq := range sel.EntryEqual {
+		fmt.Fprintf(&b, "%s,", eq.String())
+	}
 	fmt.Fprintf(&b, "] from=%d through=%d dir=%d limit=%d",
 		sel.From.UnixMicro(), sel.Through.UnixMicro(), sel.Direction, sel.Limit)
 	return b.String()
@@ -751,6 +755,136 @@ func TestReadSourceAggregateOrderMatchesMemSource(t *testing.T) {
 	if last := raw[len(raw)-1].Meta.String(); last != "{}" {
 		t.Fatalf("last MemSource bucket metadata = %s, want the empty set", last)
 	}
+}
+
+func TestReadSourceAggregateMetaKeys(t *testing.T) {
+	// A read pipeline reads full metadata (drops rows by trace_id and extracts
+	// severity into meta) before Aggregate projects onto MetaKeys.
+	m := plan.NewMemSource()
+	m.Add(tenant.Default,
+		row(0, `{"sev":"err"}`, apiLabels("api"), map[string]string{"trace_id": "keep-1"}),
+		row(time.Second, `{"sev":"err"}`, apiLabels("api"), map[string]string{"trace_id": "keep-2"}),
+		row(2*time.Second, `{"sev":"info"}`, apiLabels("api"), map[string]string{"trace_id": "drop-me"}),
+		row(3*time.Second, `{"sev":"warn"}`, apiLabels("api"), map[string]string{"trace_id": "keep-3"}),
+	)
+	pipe := compileRead(t, "parse-and-drop", "*",
+		Step{Type: StepDropIf, Expr: `meta["trace_id"] == "drop-me"`},
+		Step{Type: StepParseJSON},
+	)
+	wrapped, _ := mustWrap(t, m, mustSnapshot(t, pipe))
+	sel := baseSel(eq("service_name", "api"))
+	agg := plan.BucketAgg{Width: time.Minute, Origin: t0, IncludeMeta: true, MetaKeys: []string{"sev"}}
+
+	got := collectBuckets(t, wrapped.Aggregate(t.Context(), sel, agg))
+	if len(got) != 2 {
+		t.Fatalf("buckets = %+v, want 2 ({sev=err} and {sev=warn})", got)
+	}
+	if got[0].Meta.String() != `{sev="err"}` || got[0].Count != 2 {
+		t.Fatalf("got[0] = %+v, want {sev=\"err\"} count=2", got[0])
+	}
+	if got[1].Meta.String() != `{sev="warn"}` || got[1].Count != 1 {
+		t.Fatalf("got[1] = %+v, want {sev=\"warn\"} count=1", got[1])
+	}
+}
+
+func TestReadSourceEntryEqual(t *testing.T) {
+	// A read pipeline can add, change or rename (removing the old key)
+	// metadata, so EntryEqual must be cleared on the raw scan and evaluated on
+	// transformed rows before applying Limit (Select) or grouping (Aggregate).
+	t.Run("raw scan clears EntryEqual and reapplies after transform", func(t *testing.T) {
+		spy := &recordingSource{rows: []plan.Row{
+			// Pipeline adds sev="err" from JSON and renames old -> moved (so old becomes "").
+			row(0, `{"sev":"err"}`, apiLabels("api"), map[string]string{"old": "gone"}),
+			// Pipeline overwrites sev="info" -> no longer matches EntryEqual{sev="err"}.
+			row(time.Second, `{"sev":"info"}`, apiLabels("api"), map[string]string{"sev": "err"}),
+			// Second distinct row matching after transform.
+			row(2*time.Second, `{"sev":"err"}`, apiLabels("api"), map[string]string{"old": "also-gone"}),
+			// Third row matching sev="err" to check limit enforcement.
+			row(3*time.Second, `{"sev":"err"}`, apiLabels("api"), nil),
+		}}
+		pipe := compileRead(t, "parse-and-rename", "*",
+			Step{Type: StepParseJSON},
+			Step{Type: StepRename, From: "old", To: "moved"},
+		)
+		wrapped, _ := mustWrap(t, spy, mustSnapshot(t, pipe))
+
+		sel := baseSel(eq("service_name", "api"))
+		sel.EntryEqual = []plan.EntryEqual{
+			{Name: "sev", Value: "err"},
+			{Name: "old", Value: ""},
+		}
+		sel.Limit = 2
+		sel.Direction = plan.Forward
+
+		got := collectRows(t, wrapped.Select(t.Context(), sel))
+		if len(got) != 2 {
+			t.Fatalf("Select with EntryEqual + Limit=2: got %d rows, want 2", len(got))
+		}
+		if !got[0].TS.Equal(t0) || !got[1].TS.Equal(t0.Add(2*time.Second)) {
+			t.Fatalf("Select rows TS = [%s, %s], want [t0, t0+2s]", got[0].TS, got[1].TS)
+		}
+		if calls := spy.selectCalls(); len(calls) != 1 || len(calls[0].sel.EntryEqual) != 0 || calls[0].sel.Limit != 0 {
+			t.Fatalf("raw Select received %+v, want EntryEqual=nil and Limit=0", calls)
+		}
+
+		// Aggregate counts all 3 matching transformed rows before projecting MetaKeys,
+		// splitting the 1 row with no omitted metadata from the 2 rows that carry
+		// the renamed "moved" metadata field outside MetaKeys.
+		aggSel := sel
+		aggSel.Limit = 0
+		buckets := collectBuckets(t, wrapped.Aggregate(t.Context(), aggSel, plan.BucketAgg{
+			Width:       time.Minute,
+			Origin:      t0,
+			IncludeMeta: true,
+			MetaKeys:    []string{"sev"},
+		}))
+		if len(buckets) != 2 ||
+			buckets[0].Meta.String() != `{sev="err"}` || buckets[0].HasOmittedMeta || buckets[0].Count != 1 ||
+			buckets[1].Meta.String() != `{sev="err"}` || !buckets[1].HasOmittedMeta || buckets[1].Count != 2 {
+			t.Fatalf("Aggregate with EntryEqual = %+v, want 2 {sev=\"err\"} buckets (omitted=false count=1, omitted=true count=2)", buckets)
+		}
+		if calls := spy.selectCalls(); len(calls) != 2 || len(calls[1].sel.EntryEqual) != 0 {
+			t.Fatalf("raw Aggregate Select received %+v, want EntryEqual=nil", calls)
+		}
+	})
+
+	t.Run("rewritten collisions count distinctly under EntryEqual", func(t *testing.T) {
+		m := plan.NewMemSource()
+		// Two distinct raw rows (different trace_id) share TS and become
+		// identical after redacting trace_id; a stored duplicate of row 1 still
+		// collapses before the pipeline.
+		m.Add(tenant.Default,
+			row(0, `{"tag":"hit"}`, apiLabels("api"), map[string]string{"trace_id": "1"}),
+			row(0, `{"tag":"hit"}`, apiLabels("api"), map[string]string{"trace_id": "2"}),
+			row(0, `{"tag":"hit"}`, apiLabels("api"), map[string]string{"trace_id": "1"}),
+		)
+		pipe := compileRead(t, "parse-redact-trace", "*",
+			Step{Type: StepParseJSON},
+			Step{Type: StepRedact, Target: "trace_id", Pattern: "[0-9]+", Replace: new("X")},
+		)
+		wrapped, _ := mustWrap(t, m, mustSnapshot(t, pipe))
+		sel := baseSel(eq("service_name", "api"))
+		sel.EntryEqual = []plan.EntryEqual{
+			{Name: "tag", Value: "hit"},
+			{Name: "trace_id", Value: "X"},
+		}
+		buckets := collectBuckets(t, wrapped.Aggregate(t.Context(), sel, plan.BucketAgg{Width: time.Minute, Origin: t0, IncludeMeta: true}))
+		if len(buckets) != 1 || buckets[0].Count != 2 {
+			t.Fatalf("buckets = %+v, want Count=2 (two distinct raw rows collapsed only by rewrite)", buckets)
+		}
+	})
+
+	t.Run("no read pipeline passes EntryEqual through unchanged", func(t *testing.T) {
+		spy := &recordingSource{}
+		wrapped, _ := mustWrap(t, spy, emptySnapshot(t))
+		sel := baseSel(eq("service_name", "api"))
+		sel.EntryEqual = []plan.EntryEqual{{Name: "trace_id", Value: "t1"}}
+		sel.Limit = 5
+		_ = collectRows(t, wrapped.Select(t.Context(), sel))
+		if calls := spy.selectCalls(); len(calls) != 1 || len(calls[0].sel.EntryEqual) != 1 || calls[0].sel.Limit != 5 {
+			t.Fatalf("pass-through raw Select = %+v, want EntryEqual and Limit preserved", calls)
+		}
+	})
 }
 
 func TestReadSourceFailures(t *testing.T) {

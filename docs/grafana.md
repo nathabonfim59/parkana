@@ -2,8 +2,9 @@
 
 Grafana reads Parkana through its Loki data source, the same one it uses for
 Loki. Explore, dashboards, the logs panel, live tail and Grafana-managed alert
-rules work without changes. A separate data source plugin adds SQL over the
-same data.
+rules work without changes. The [Parkana app](grafana-app.md) adds a service list,
+a cross-service timeline and a field builder. A separate plugin adds SQL.
+See [Install the Parkana plugins](grafana-install.md) for both zips.
 
 Parkana is checked against Grafana 13.3.0 with the Loki data source plugin
 13.2.5 and Loki 3.7.9 as the baseline; [LogQL](query/logql.md) records what Grafana
@@ -77,6 +78,31 @@ show the last minute; the cost is more, smaller objects until the compactor
 merges them. [LogQL](query/logql.md#upload-and-catalog-visibility) explains how
 this looks in Grafana.
 
+In Parkana 1.3.0, **Show context** can find a row's stream even
+when Grafana sends a timestamp rounded down to milliseconds. Parkana
+[looks up labels in overlapping files](query/logql.md#label-names-label-values-and-series)
+before Grafana requests the surrounding lines.
+
+### Logs Drilldown
+
+Follow [Grafana Explore and Logs Drilldown](grafana-drilldown.md) to find
+payment errors, inspect fields and open the surrounding lines in Explore.
+
+Parkana 1.3.0 supports label and field discovery in Logs Drilldown.
+Select the Parkana Loki data source, choose a service and open **Labels** or
+**Fields**. Labels come from the stored stream. Fields include structured
+metadata and values from JSON and logfmt lines after read pipelines run.
+
+The volume chart splits logs by [detected level](query/logql.md#logs-drilldown-discovery).
+Choose a level to filter the logs. Parkana derives the level when you query
+the data, including logs stored before the upgrade. **Total bytes processed**
+counts [logical line bytes](query/logql.md#stats-and-volume).
+
+Discovery samples recent files. A rare field can be absent from the list even
+when a log query finds it. Narrow the time range around a matching line and
+try again. Parkana reports pattern ingestion as disabled, so Logs Drilldown
+3.4.0 hides the Patterns tab.
+
 ### Dashboards and the logs panel
 
 Panels use the same data source and the same two kinds of query: log queries
@@ -122,6 +148,22 @@ Parkana supports, how each row was verified and what returns a 400 with an
 - There is no ruler API, as above.
 - Only the `default` tenant exists.
 
+## Parkana app
+
+Open **Parkana** to find a service whose error rate is rising. Start
+with its latest errors, follow a request across services, then save a
+query or send a threshold to Grafana's alert editor.
+
+- [Install and configure the plugins](grafana-install.md) in an existing
+  Grafana, or [run the demo](deploy.md#parkana-demo).
+- [Find a failing service](grafana-app.md#find-a-failing-service),
+  [filter logs](grafana-app.md#read-and-filter-logs) and
+  [investigate a trace](grafana-app.md#investigate-a-trace).
+- [Make a field from text](grafana-app.md#make-a-field-from-text),
+  [alert on it](grafana-app.md#alert-on-slow-payments) and
+  [save the query](grafana-app.md#save-and-reopen-a-query).
+- [Open a query from Explore or Logs Drilldown](grafana-app.md#move-between-parkana-explore-and-logs-drilldown).
+
 ## SQL data source plugin
 
 The Parkana SQL data source (`parkana-sql-datasource`) is a separate Grafana
@@ -140,62 +182,18 @@ to Grafana and other callers you trust.
   settings, macros, result formats and build.
 - [SQL](query/sql.md) covers the endpoint, the `logs` relation, the sandbox
   and the limits.
-- The sections below cover the plugin's installation, settings, queries,
+- The sections below cover the plugin's settings, queries,
   macros, build and dependency advisories. Its development stack and end-to-end check are in
   [Development](development/index.md#sql-plugin-development-stack).
 
 ### Install
 
-Each release from 1.2.0 on has
-`parkana-sql-datasource-<version>.zip` next to the Parkana packages, listed
-in the release's `SHA256SUMS`. Its top-level directory is the plugin ID and
-it holds the backend for linux/amd64, linux/arm64, darwin/amd64,
-darwin/arm64 and windows/amd64. Download it and check it:
-
-```sh
-base=https://github.com/nathabonfim59/parkana/releases/download/v1.2.2
-curl -fLO $base/parkana-sql-datasource-1.2.2.zip
-curl -fLO $base/SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS
-```
-
-Then install it in one of two ways and restart Grafana:
-
-- With the Grafana CLI, which unpacks a local zip into the plugins
-  directory:
-
-  ```sh
-  grafana cli --pluginUrl ./parkana-sql-datasource-1.2.2.zip \
-    plugins install parkana-sql-datasource
-  ```
-
-- By hand: unzip it into Grafana's plugins directory (`paths.plugins`,
-  `/var/lib/grafana/plugins` in the official image), which creates
-  `parkana-sql-datasource/` there.
-
-Grafana loads the unsigned plugin only when its ID is listed in
-`allow_loading_unsigned_plugins` under `[plugins]` in `grafana.ini`, or in
-the `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` environment variable:
-
-```sh
-GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=parkana-sql-datasource
-```
-
-`GET /api/plugins/parkana-sql-datasource/settings` on Grafana answers once it
-is loaded. Add the data source in the UI (Connections, Data sources, Parkana
-SQL), or provision it with a file in `provisioning/datasources/`:
-
-```yaml
-apiVersion: 1
-datasources:
-  - name: Parkana SQL
-    uid: parkana-sql
-    type: parkana-sql-datasource
-    access: proxy
-    url: http://parkana.example.com:3100
-    jsonData:
-      tenant: default
-```
+Follow [Install the Parkana plugins](grafana-install.md) for package,
+CLI and Docker instructions, the unsigned plugin settings and provisioning
+files. For SQL alone, download `parkana-sql-datasource-<version>.zip`
+and `SHA256SUMS`, allow only `parkana-sql-datasource` and skip the app
+settings. [Connect the SQL data source](grafana-install.md#connect-the-sql-data-source)
+to check the endpoint.
 
 ### Settings
 
@@ -245,11 +243,13 @@ Typical use: `WHERE _ts >= $__timeFrom AND _ts < $__timeTo`, and
 
 ### Building
 
-`make plugin-dist` builds the same zip as a release from a checkout:
+In a checkout, `make plugin-dist` builds both the SQL plugin zip and the Parkana app zip.
 
 ```sh
-make plugin-dist VERSION=v1.2.0
-# dist/parkana-sql-datasource-1.2.0.zip, and its line in dist/SHA256SUMS
+make plugin-dist VERSION=0.0.0-dev
+# dist/parkana-sql-datasource-0.0.0-dev.zip
+# dist/parkana-apm-app-0.0.0-dev.zip
+# dist/SHA256SUMS
 ```
 
 The frontend builds in the plugin's pinned Node container

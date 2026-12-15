@@ -70,6 +70,9 @@ type objectCache struct {
 	inflight map[string]*download
 	wg       sync.WaitGroup
 
+	// slots holds one token per running download; the others wait for one.
+	slots chan struct{}
+
 	// afterWaiter, when non-nil, is called after a caller registers on an
 	// in-flight download. Tests use it as a barrier instead of sleeping.
 	afterWaiter func()
@@ -122,6 +125,7 @@ func newObjectCache(opts cacheOptions) (*objectCache, error) {
 		entries:  make(map[string]*cacheEntry),
 		lru:      list.New(),
 		inflight: make(map[string]*download),
+		slots:    make(chan struct{}, maxParallelFetches),
 	}
 	if ok {
 		// The FS backend serves its own files: creating a cache root here could
@@ -337,8 +341,15 @@ func (c *objectCache) fetchAndPublish(d *download, key string) {
 
 // fetch copies key into a temporary file under the cache root and renames it
 // into place only after the copy completes. A failed or canceled copy removes
-// its temporary file. Cache files need no fsync.
+// its temporary file. Cache files need no fsync. At most maxParallelFetches
+// copies run at a time.
 func (c *objectCache) fetch(ctx context.Context, key string) (int64, error) {
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-ctx.Done():
+		return 0, fmt.Errorf("query: object cache: download %s: %w", key, ctx.Err())
+	}
 	tmp := path.Join(cacheTmpDir, uuid.NewV7().String()+".part")
 	f, err := c.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {

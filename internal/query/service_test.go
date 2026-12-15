@@ -555,7 +555,7 @@ func TestServiceRegistersAllReadRoutes(t *testing.T) {
 }
 
 // TestMetadataRegisterThroughReadRoute proves the metadata handlers register
-// through wrappingRegistrar: all eight routes are installed, requests reach the
+// through wrappingRegistrar: all routes are installed, requests reach the
 // reader, and after shutdown the same admission gate answers 503 instead of
 // entering the handler. New has already registered the real metadata handlers
 // on deps.HTTP, so this narrow fake uses an independent server: a fresh
@@ -570,7 +570,7 @@ func TestMetadataRegisterThroughReadRoute(t *testing.T) {
 	h.register(wrappingRegistrar{Registrar: fakeSrv, wrap: svc.readRoute})
 
 	want := []string{
-		lokiapi.Labels, lokiapi.LabelsPost, lokiapi.LabelValues,
+		lokiapi.Labels, lokiapi.LabelsPost, lokiapi.LabelValues, lokiapi.LabelValuesPost,
 		lokiapi.Series, lokiapi.SeriesPost, lokiapi.IndexStats,
 		lokiapi.IndexVolume, lokiapi.IndexVolumeRng,
 	}
@@ -883,6 +883,40 @@ func TestServiceRealFSSource(t *testing.T) {
 	}
 	if got := body.Data.Stats.Summary.TotalEntriesReturned; got != int64(want) {
 		t.Errorf("totalEntriesReturned = %d, want %d", got, want)
+	}
+}
+
+func TestProcessedLines(t *testing.T) {
+	deps := newTestDeps(t, func(c *config.Config) { c.Querier.Timeout = 30 * time.Second })
+	a := metaRow(plantest.T0, "é", "service_name", "api", "level", "err")
+	b := metaRow(plantest.T0.Add(time.Second), "ok!", "service_name", "api", "level", "info")
+	plantest.Load(t, deps.Store, deps.Catalog, []plantest.File{{Tenant: tenant.Default, Stream: "api", Rows: []plan.Row{a, a, b}}})
+	newTestService(t, deps, logql.New(deps.Config.LogQL))
+	for _, tc := range []struct {
+		q            string
+		lines, bytes int64
+	}{
+		{`{service_name="api"}`, 2, 5},
+		{`{service_name="api"} |= "!"`, 1, 3},
+		{`{service_name="api"} | detected_level="info"`, 2, 5},
+		{`{service_name="api"} | line_format "replacement"`, 2, 5},
+		{`sum by (detected_level) (count_over_time({service_name="api"}[1m]))`, 2, 5},
+		{`{service_name="missing"}`, 0, 0},
+	} {
+		t.Run(tc.q, func(t *testing.T) {
+			t.Parallel()
+			form := url.Values{"start": {plantest.T0.Add(-time.Minute).Format(time.RFC3339)}, "end": {plantest.T0.Add(time.Minute).Format(time.RFC3339)}, "step": {"60"}, "query": {tc.q}}
+			w := httptest.NewRecorder()
+			deps.HTTP.Handler().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/loki/api/v1/query_range?"+form.Encode(), nil))
+			var body queryResponseJSON
+			if err := unmarshalJSON(t, w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			s := body.Data.Stats.Summary
+			if s.TotalBytesProcessed != tc.bytes || s.TotalLinesProcessed != tc.lines {
+				t.Errorf("summary=%+v want %d bytes, %d lines", s, tc.bytes, tc.lines)
+			}
+		})
 	}
 }
 

@@ -107,7 +107,7 @@ func TestNormalizedHistogramSingleAggregate(t *testing.T) {
 		t.Fatalf("calls = %d Aggregate / %d Select, want exactly one Aggregate", src.aggregateCalls, src.selectCalls)
 	}
 	assertResult(t, res, map[string][]plan.Point{
-		lab("level", "info").String(): {{T: base, V: 1}, {T: base.Add(time.Minute), V: 1}},
+		lab("level", "info", "detected_level", "info").String(): {{T: base, V: 1}, {T: base.Add(time.Minute), V: 1}},
 	})
 }
 

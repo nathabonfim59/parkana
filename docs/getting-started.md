@@ -3,7 +3,7 @@
 This page installs Parkana, starts it with the defaults, pushes one log line
 and reads it back with curl and with Grafana. It takes about ten minutes.
 
-The current release is 1.2.2. The [changelog](../CHANGELOG.md) lists what it
+The current release is 1.3.0. The [changelog](../CHANGELOG.md) lists what it
 contains.
 
 ## Install
@@ -13,20 +13,20 @@ binary.
 
 ### Release packages (deb, rpm)
 
-The [1.2.2 release](https://github.com/nathabonfim59/parkana/releases/tag/v1.2.2)
+The [1.3.0 release](https://github.com/nathabonfim59/parkana/releases/tag/v1.3.0)
 has packages for x86-64 Linux with glibc 2.34 or newer: Debian 12, Ubuntu
 22.04 and later, RHEL, Rocky and Alma 9, and Fedora. The packages were tested
 on Debian 12, Ubuntu 22.04 and 24.04, Rocky 9 and Fedora 42.
 
 ```sh
-base=https://github.com/nathabonfim59/parkana/releases/download/v1.2.2
-curl -LO $base/parkana_1.2.2-1_amd64.deb      # Debian, Ubuntu
-curl -LO $base/parkana-1.2.2-1.x86_64.rpm     # RHEL, Rocky, Alma, Fedora
+base=https://github.com/nathabonfim59/parkana/releases/download/v1.3.0
+curl -LO $base/parkana_1.3.0-1_amd64.deb      # Debian, Ubuntu
+curl -LO $base/parkana-1.3.0-1.x86_64.rpm     # RHEL, Rocky, Alma, Fedora
 curl -LO $base/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 
-sudo apt install ./parkana_1.2.2-1_amd64.deb      # Debian, Ubuntu
-sudo dnf install ./parkana-1.2.2-1.x86_64.rpm     # RHEL, Rocky, Alma, Fedora
+sudo apt install ./parkana_1.3.0-1_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./parkana-1.3.0-1.x86_64.rpm     # RHEL, Rocky, Alma, Fedora
 sudoedit /etc/parkana/parkana.env                 # storage, retention, ...
 sudo systemctl enable --now parkana
 ```
@@ -44,14 +44,14 @@ On Alpine, run Parkana in a glibc container.
 
 ### Release tarball
 
-The same release has `parkana-v1.2.2-linux-amd64.tar.gz`, which holds the
+The same release has `parkana-v1.3.0-linux-amd64.tar.gz`, which holds the
 binary, the README, the changelog, the configuration guide and the license.
 It needs the same glibc 2.34 or newer.
 
 ```sh
-curl -LO https://github.com/nathabonfim59/parkana/releases/download/v1.2.2/parkana-v1.2.2-linux-amd64.tar.gz
-tar xzf parkana-v1.2.2-linux-amd64.tar.gz
-./parkana-v1.2.2-linux-amd64/parkana -data.dir ./data
+curl -LO https://github.com/nathabonfim59/parkana/releases/download/v1.3.0/parkana-v1.3.0-linux-amd64.tar.gz
+tar xzf parkana-v1.3.0-linux-amd64.tar.gz
+./parkana-v1.3.0-linux-amd64/parkana -data.dir ./data
 ```
 
 ### Docker image
@@ -63,12 +63,12 @@ it as a non-root user on `debian:bookworm-slim`:
 ```sh
 git clone https://github.com/nathabonfim59/parkana
 cd parkana
-docker build --build-arg PARKANA_VERSION=v1.2.2 -t parkana .
+docker build --build-arg PARKANA_VERSION=v1.3.0 -t parkana .
 docker run -d --name parkana -p 3100:3100 -v parkana-data:/data \
   -e PARKANA_DATA_DIR=/data parkana
 ```
 
-`git checkout v1.2.2` before the build gives you the released code; without
+`git checkout v1.3.0` before the build gives you the released code; without
 it you build main. Volumes, ports and settings for the image are in
 [Deploy](deploy.md#docker).
 
@@ -158,8 +158,11 @@ In Grafana, open Connections, add a **Loki** data source and set its URL to
 from the Grafana server. Leave authentication off and add no headers. Save and
 test, then open Explore, pick the data source and run `{service_name="demo"}`.
 
-[Grafana](grafana.md) covers dashboards, live tail, alerting, provisioning
-and the SQL data source plugin.
+With the [Parkana app](grafana-app.md) installed, set the service label to
+`service_name` and choose this Loki connection. In Explore, choose **Add**
+and **View service in Parkana** to see the `demo` service over the same
+time range. You can [install the plugins from the 1.3.0 release](grafana-install.md)
+or [run a demo with sample orders](deploy.md#parkana-demo).
 
 ## Where the data lives
 
@@ -189,7 +192,8 @@ To start over, stop Parkana and delete the directory.
   separate roles and sizing.
 - [Security](security.md): Parkana has no authentication or TLS of its own;
   how to restrict who reaches it before you expose the port.
-- [Grafana](grafana.md): the Loki data source and the SQL plugin.
+- [Grafana](grafana.md) covers provisioning, dashboards, live tail and alerting.
+- [Use the Parkana app](grafana-app.md) to investigate failures and save queries.
 - [Ingest](ingest.md) and [OTLP](ingest.md#otlp): sending logs from Alloy, Promtail
   and OpenTelemetry.
 - [Pipelines](pipelines/index.md): parse, redact and drop fields at ingest or read

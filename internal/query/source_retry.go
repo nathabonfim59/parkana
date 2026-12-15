@@ -46,6 +46,8 @@ const (
 // let a late failure happen after rows were already yielded, where no retry is
 // possible.
 //
+// arms are the OR-combined matcher lists the listing prunes by; see listObjects.
+//
 // openRows does not validate sel: both Select and Aggregate validate their
 // public arguments first, and the metadata reader may legitimately have no
 // matchers. Callers that expose rows must still validate their own requests.
@@ -55,18 +57,29 @@ const (
 // failures are never retried. When an attempt fails, its rows and leases are
 // released before the retry; both failures are joined into the reported error
 // so neither the first disappearance nor the retry's real cause is lost.
-func (s *source) openRows(ctx context.Context, sel plan.Selection, compile func([]fileGroup) selectQuery) (*primedRows, error) {
-	rows, err := s.attemptRows(ctx, sel, compile)
+func (s *source) openRows(ctx context.Context, sel plan.Selection, arms [][]plan.Matcher, compile func([]fileGroup) selectQuery) (*primedRows, error) {
+	return retryDisappeared(ctx, func() (*primedRows, error) {
+		return s.attemptRows(ctx, sel, arms, compile)
+	})
+}
+
+// retryDisappeared runs attempt, and runs it exactly once more when it failed
+// because an input object disappeared. attempt must list the catalog afresh,
+// expose nothing to the caller before it returns, and release its rows and
+// leases when it fails.
+func retryDisappeared[T any](ctx context.Context, attempt func() (T, error)) (T, error) {
+	var zero T
+	got, err := attempt()
 	if err == nil {
-		return rows, nil
+		return got, nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, fmt.Errorf("query: open rows: %w", errors.Join(err, ctxErr))
+		return zero, fmt.Errorf("query: open rows: %w", errors.Join(err, ctxErr))
 	}
 	if !errors.Is(err, errObjectDisappeared) {
-		return nil, err
+		return zero, err
 	}
-	retry, retryErr := s.attemptRows(ctx, sel, compile)
+	retry, retryErr := attempt()
 	if retryErr == nil {
 		return retry, nil
 	}
@@ -74,7 +87,7 @@ func (s *source) openRows(ctx context.Context, sel plan.Selection, compile func(
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		cause = errors.Join(cause, ctxErr)
 	}
-	return nil, fmt.Errorf("query: open rows: retry after a fresh listing failed: %w", cause)
+	return zero, fmt.Errorf("query: open rows: retry after a fresh listing failed: %w", cause)
 }
 
 // attemptRows runs one whole attempt: list, prune, acquire every lease,
@@ -82,8 +95,8 @@ func (s *source) openRows(ctx context.Context, sel plan.Selection, compile func(
 // a nil error means the listing was empty, every file was pruned, or the query
 // matched no rows; in every case the rows and leases are already released and
 // no statement was compiled for an empty candidate list.
-func (s *source) attemptRows(ctx context.Context, sel plan.Selection, compile func([]fileGroup) selectQuery) (*primedRows, error) {
-	files, err := s.listObjects(ctx, sel)
+func (s *source) attemptRows(ctx context.Context, sel plan.Selection, arms [][]plan.Matcher, compile func([]fileGroup) selectQuery) (*primedRows, error) {
+	files, err := s.listObjects(ctx, sel, arms)
 	if err != nil {
 		// A catalog failure is not a disappearance: never retry it.
 		return nil, err
@@ -105,6 +118,14 @@ func (s *source) attemptRows(ctx context.Context, sel plan.Selection, compile fu
 	}
 	q := compile(groupFiles(files, paths))
 	s.countScan(files)
+	return s.primeRows(ctx, q, files, paths, release)
+}
+
+// primeRows runs q over the leased files and primes its first row. paths are
+// the files' local paths, in the same order. release runs exactly once: here
+// when the query fails or matches nothing (a nil result with a nil error), and
+// otherwise when the returned rows are closed.
+func (s *source) primeRows(ctx context.Context, q selectQuery, files []catalog.File, paths []string, release func()) (*primedRows, error) {
 	rows, err := s.db.QueryContext(ctx, q.sql, q.args...)
 	if err != nil {
 		release()

@@ -422,7 +422,6 @@ func TestSourcePrunesByLabels(t *testing.T) {
 			ref := plantest.Mem(all)
 			stream := plan.MustMatcher(plan.MatchEqual, "service_name", "api")
 			eqLevel := func(v string) plan.Matcher { return plan.MustMatcher(plan.MatchEqual, "level", v) }
-			reLevel := func(v string) plan.Matcher { return plan.MustMatcher(plan.MatchRegexp, "level", v) }
 
 			for _, tc := range []struct {
 				name        string
@@ -453,18 +452,35 @@ func TestSourcePrunesByLabels(t *testing.T) {
 				})
 			}
 
-			// Control: the same value as an anchored regexp is row-equivalent
-			// but never prunes by label, so every file is scanned.
-			for _, v := range []string{"debug", "info", "warn", ""} {
+			// Every other matcher prunes by the same rule: a complete summary no
+			// value of which it accepts drops the file, nothing else does.
+			for _, tc := range []struct {
+				typ         plan.MatchType
+				value       string
+				wantPruned  float64
+				wantScanned float64
+			}{
+				{plan.MatchRegexp, "debug", 2, 2},
+				{plan.MatchRegexp, "info", 0, 4},
+				{plan.MatchRegexp, "warn|error", 2, 2},
+				{plan.MatchRegexp, "", 1, 3},
+				{plan.MatchRegexp, ".+", 0, 4},
+				{plan.MatchRegexp, "deb.*", 0, 4}, // not a finite set: never decided here
+				{plan.MatchNotRegexp, "(?i)info|", 0, 4},
+				{plan.MatchNotEqual, "info", 1, 3},
+				{plan.MatchNotEqual, "debug", 0, 4},
+				{plan.MatchNotRegexp, "info|", 2, 2},
+			} {
 				sel := plan.Selection{
-					Tenant: tenant.Default, Matchers: []plan.Matcher{stream, reLevel(v)},
+					Tenant: tenant.Default, Matchers: []plan.Matcher{stream, plan.MustMatcher(tc.typ, "level", tc.value)},
 					From: plantest.T0.Add(-time.Hour), Through: plantest.T0.Add(time.Hour), Direction: plan.Forward,
 				}
 				before := scanCountsNow(t, env)
 				assertSelectEqual(t, env.src, ref, sel)
 				d := scanCountsNow(t, env).delta(before)
-				if d.prunedLabels != 0 || d.scanned != 4 {
-					t.Fatalf("control(%q): metric delta = scanned %v pruned_labels %v, want scanned 4 pruned_labels 0", v, d.scanned, d.prunedLabels)
+				if d.prunedLabels != tc.wantPruned || d.scanned != tc.wantScanned {
+					t.Errorf("level%s%q: metric delta = scanned %v pruned_labels %v, want scanned %v pruned_labels %v",
+						tc.typ, tc.value, d.scanned, d.prunedLabels, tc.wantScanned, tc.wantPruned)
 				}
 			}
 		})

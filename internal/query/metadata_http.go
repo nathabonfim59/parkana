@@ -68,16 +68,14 @@ type metadataHTTP struct {
 	now     func() time.Time
 }
 
-// register wires every metadata route onto r. Only patterns that already
-// exist in lokiapi are used: the labels and series endpoints accept POST like
-// Loki's, the label values and index endpoints are GET-only in Parkana's
-// route table.
+// register wires metadata routes onto r.
 func (h *metadataHTTP) register(r lokiapi.Registrar) {
 	labels := http.HandlerFunc(h.labels)
 	series := http.HandlerFunc(h.series)
 	r.Handle(lokiapi.Labels, labels)
 	r.Handle(lokiapi.LabelsPost, labels)
 	r.Handle(lokiapi.LabelValues, http.HandlerFunc(h.labelValues))
+	r.Handle(lokiapi.LabelValuesPost, http.HandlerFunc(h.labelValues))
 	r.Handle(lokiapi.Series, series)
 	r.Handle(lokiapi.SeriesPost, series)
 	r.Handle(lokiapi.IndexStats, http.HandlerFunc(h.indexStats))
@@ -349,10 +347,10 @@ func parseVolumeTargetLabels(raw string) []string {
 }
 
 // labelsResponse is the JSON shape of /labels and /label/{name}/values:
-// Loki omits the data field entirely when there are no values.
+// Grafana expects an array even when Loki would omit the field.
 type labelsResponse struct {
 	Status string   `json:"status"`
-	Data   []string `json:"data,omitempty"`
+	Data   []string `json:"data"`
 }
 
 // writeLabelsResponse writes sorted label names or values.

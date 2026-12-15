@@ -16,6 +16,7 @@ unchanged:
 |---|---|
 | push | `POST /loki/api/v1/push` (protobuf with snappy, or JSON) and `POST /v1/logs` (OTLP) |
 | query | `/loki/api/v1/query` and `/loki/api/v1/query_range`, GET and POST |
+| Logs Drilldown (new in 1.3.0) | `/loki/api/v1/drilldown-limits`, `/loki/api/v1/detected_labels`, `/loki/api/v1/detected_fields`, `/loki/api/v1/detected_field/{name}/values`, `/loki/api/v1/patterns` (disabled) |
 | metadata | `/loki/api/v1/labels`, `/loki/api/v1/label/{name}/values`, `/loki/api/v1/series`, `/loki/api/v1/index/stats`, `/loki/api/v1/index/volume`, `/loki/api/v1/index/volume_range` |
 | tail | `GET /loki/api/v1/tail` (WebSocket) |
 | build info | `GET /loki/api/v1/status/buildinfo` |
@@ -42,6 +43,55 @@ Parkana adds its own routes next to Loki's:
 | `/api/v1/pipelines`, `/api/v1/pipelines/{name}`, `POST /api/v1/pipelines/dry-run` | ingester or querier | [Pipelines API](pipelines/api.md) |
 | `GET /ready`, `GET /metrics` | every process | [Operations](operations.md) |
 | `GET /internal/ingest/tail` | ingester | [Internal tail route](#internal-tail-route) |
+
+## Explore and Logs Drilldown
+
+Parkana 1.3.0 adds the following behavior for [Grafana Explore
+and Logs Drilldown](grafana-drilldown.md). All paths in this table start
+with `/loki/api/v1/`. For POST requests send
+`application/x-www-form-urlencoded` parameters. A form value takes
+precedence over a query string value for the same single-valued parameter.
+
+| Method | Path | Result |
+|---|---|---|
+| GET or POST | `labels` | Sorted stream label names, optionally scoped by a `query` selector. |
+| GET or POST | `label/{name}/values` | Sorted distinct values of one stream label under the same selector. |
+| GET or POST | `series` | Complete label sets matching any supplied `match[]` or `match` selector. |
+| GET | `drilldown-limits` | The Loki compatibility version, supported query limits and feature settings. |
+| GET or POST | `detected_labels` | Stream label names and estimated distinct value counts in `detectedLabels`. The selector is optional. |
+| GET or POST | `detected_fields` | Sampled metadata and parsed fields in `fields`, with types, counts and parser names. |
+| GET or POST | `detected_field/{name}/values` | Distinct suggestions for a sampled field in `values`. |
+| GET or POST | `patterns` | HTTP 404. The limits response sets `pattern_ingester_enabled` to `false`. |
+
+Label names, label values and series use [overlapping files](query/logql.md#label-names-label-values-and-series)
+to find nearby streams, even for the point window Explore sends for
+**Show context**. No match or an inverted range returns
+`{"status":"success","data":[]}`. Omit `query` to search all streams on
+the label routes.
+
+The three detection routes return their arrays directly in a JSON object,
+without a `status` or `data` wrapper. No matches give `{"detectedLabels":[]}`,
+`{"fields":[]}` or `{"values":[]}`. An inverted range returns HTTP 400.
+Both field routes require a LogQL log query and include the requested
+`limit` when results are present. For example, to suggest message values
+from up to 200 recent payment errors, send the following form.
+
+```sh
+curl -sS 'http://parkana.example.com:3100/loki/api/v1/detected_field/message/values' \
+  --data-urlencode 'query={service_name="payments"} | detected_level="error"' \
+  --data-urlencode 'since=15m' \
+  --data-urlencode 'line_limit=200' \
+  --data-urlencode 'limit=10'
+```
+
+A response might contain two distinct values.
+
+```json
+{"values":["card gateway timeout","order failed"],"limit":10}
+```
+
+The [discovery limits](query/logql.md#discovery-limits) bound the work per
+request. Use `query_range` to search the full time range for a known value.
 
 ## Roles and missing routes
 
@@ -103,7 +153,7 @@ The status codes mean the same on every route:
 |---|---|
 | `400` | the request is wrong; the body says what to fix. Nothing from a rejected push is stored. |
 | `401` | the `X-Scope-OrgID` header names an invalid or disallowed tenant |
-| `404` | no route, or a Parkana route whose role does not run in this process |
+| `404` | no route, disabled pattern ingestion, or a Parkana route whose role does not run in this process |
 | `413` | a pipeline API body is over 1 MiB |
 | `422` | a Loki push without streams, as Loki answers it (new in 1.2.0); nothing is stored |
 | `429` | a push (Loki or OTLP) found the ingester behind: memory waiting for a local flush or local Parquet waiting for upload passed its bound (new in 1.2.0). The `Retry-After` header gives the seconds to wait; nothing is stored. See [back-pressure](ingest.md#back-pressure). |
@@ -123,6 +173,7 @@ answer `400`, not `413`, as Loki does.
 | `-ingest.max-request-size` | 16 MiB | the push and OTLP body, and separately its gzip and snappy expansions |
 | `-ingest.max-line-size` | 256 KiB | every pushed line |
 | `-querier.timeout` | 2 minutes | every query, metadata and SQL request, from the start of the handler |
+| [Logs Drilldown discovery](query/logql.md#discovery-limits) | 10 seconds | label and field detection, including the wait for a slot |
 | `-logql.max-entries` | 5000 | the largest `limit` a log query or a tail may ask for |
 | `-logql.max-series` | 500 | the series a metric query may return |
 | `-sql.timeout`, `-sql.max-rows`, `-sql.max-result-bytes`, `-sql.max-concurrent` | 30s, 10000, 8 MiB, 2 | `POST /api/v1/sql`; see [SQL](query/sql.md#limits) |

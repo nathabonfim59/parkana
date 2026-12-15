@@ -144,6 +144,7 @@ func (e *Engine) evalAdditionalRangeSeries(ctx context.Context, src plan.Source,
 	if err != nil {
 		return nil, err
 	}
+	c.detectLevel = c.detectLevel || groupNeedsLevel(ctx, opts.group) || (a.Grouping != nil && groupNeedsLevel(ctx, a.Grouping.Names)) || (u != nil && stageNeedsLevel(u))
 	var post labelFilterer
 	if u != nil {
 		if post, err = compileUnwrapPostFilters(u.PostFilters); err != nil {
@@ -184,7 +185,7 @@ func (e *Engine) evalAdditionalRangeSeries(ctx context.Context, src plan.Source,
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("logql: select: %w", err)
 		}
-		entry, keep, err := c.process(ctx, p.Tenant, row)
+		entry, keep, err := c.processStored(ctx, p.Tenant, row)
 		if err != nil {
 			return nil, err
 		}

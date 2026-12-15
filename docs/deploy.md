@@ -17,8 +17,13 @@ holds these files, `<v>` being the version:
 | `parkana_<v>-1_amd64.deb` | the [systemd package](#systemd-package) for Debian and Ubuntu |
 | `parkana-<v>-1.x86_64.rpm` | the same package for RHEL, Rocky and Fedora |
 | `parkana-v<v>-linux-amd64.tar.gz` | the binary with the README, changelog, license and configuration guide, in one directory of the same name |
-| `parkana-sql-datasource-<v>.zip` | the [Grafana SQL data source plugin](grafana.md#install), new in 1.2.0 |
+| `parkana-sql-datasource-<v>.zip` | the [Grafana SQL data source plugin](grafana-install.md#connect-the-sql-data-source), new in 1.2.0 |
+| `parkana-apm-app-<v>.zip` | the [Parkana app for Grafana](grafana-app.md), new in 1.3.0 |
 | `SHA256SUMS` | the SHA-256 of every file above, for `sha256sum --ignore-missing -c SHA256SUMS` |
+
+To use both zips in an existing Grafana, follow
+[Install the Parkana plugins](grafana-install.md).
+For an isolated example with sample data, use the [demo](#parkana-demo).
 
 The binary, packages and tarball are built for linux/amd64 on glibc 2.36
 (the `golang:1.27.3-bookworm` image) and need glibc 2.34 or newer. The
@@ -225,6 +230,35 @@ Switching the Postgres overlay on or off starts from an empty catalog of the
 other kind; run `docker compose down -v` first. The end-to-end checks that use
 this stack are described in [e2e.md](../deploy/compose/e2e.md) and
 [phase2.md](../deploy/compose/phase2.md).
+
+### Parkana demo
+
+Run the standalone [Parkana app](grafana-app.md)
+with Grafana 13.3.0 and a local Parkana store. From the repository root,
+build the app with the pinned Node container and start the demo.
+
+```sh
+grafana/parkana-datasource/scripts/build-frontend.sh --app
+docker compose -f deploy/compose/apm.yaml up --build
+```
+
+Open `http://127.0.0.1:33540/a/parkana-apm-app/services` and sign in
+with Grafana's initial local administrator account. Set `GRAFANA_HTTP_PORT`
+to change the port. The demo enables the unsigned app and downloads the
+Loki data source at startup. It seeds one hour of orders across six services
+and adds an order every five seconds. The demo uses a two-minute upload
+delay in the app.
+
+Choose **Parkana** below **Drilldown**. In **Services**, select
+**payments**, then **View error logs**. Open a card gateway timeout and
+choose **Trace** and **Open timeline** to [follow the order across six
+services](grafana-app.md#investigate-a-trace). The demo includes the app
+and the Loki data source. To run SQL, use the
+[SQL development stack](development/index.md#sql-plugin-development-stack).
+
+Stop the demo with `docker compose -f deploy/compose/apm.yaml down`.
+Parkana keeps its data in the logs volume. Grafana settings and dashboards
+live only in its container.
 
 ## Split roles across processes
 

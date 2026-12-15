@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -495,8 +497,47 @@ func TestMetaSQLStats(t *testing.T) {
 	})
 }
 
-// TestMetaSQLInclusiveEnd pins Loki's inclusive index window at every endpoint,
-// including nanosecond End boundaries over whole-microsecond stored rows.
+func TestExploreContext(t *testing.T) {
+	base := plantest.T0.Add(123 * time.Microsecond)
+	rows := []plan.Row{
+		metaRow(base, "first", "service_name", "api", "level", "debug"),
+		metaRow(base.Add(time.Minute), "middle", "service_name", "api", "level", "info"),
+		metaRow(base.Add(2*time.Minute), "last", "service_name", "api", "level", "warn"),
+	}
+	files := []plantest.File{
+		{Tenant: tenant.Default, Stream: "api", Promoted: []string{"level"}, Rows: rows},
+		{Tenant: tenant.Default, Stream: "web", Rows: []plan.Row{
+			metaRow(base.Add(4*time.Minute), "outside", "service_name", "web", "extra", "later"),
+		}},
+	}
+	h := &metadataHTTP{reader: openMetaReader(t, files), engine: &fakeEngine{}, timeout: 30 * time.Second, now: time.Now}
+	srv, _ := metaTestServer(t, h)
+	for _, row := range rows {
+		t.Run(row.Line, func(t *testing.T) {
+			// Grafana multiplies timeEpochMs by 1e6 for both bounds.
+			ns := strconv.FormatInt(row.TS.UnixMilli()*1_000_000, 10)
+			for path, want := range map[string]string{
+				"labels":             `{"status":"success","data":["level","service_name"]}`,
+				"label/level/values": `{"status":"success","data":["debug","info","warn"]}`,
+			} {
+				resp := metaDo(t, srv, http.MethodGet, "/loki/api/v1/"+path, "start="+ns+"&end="+ns, "", nil)
+				mustEqual(t, path, metaBody(t, resp), want)
+			}
+		})
+	}
+
+	// A point between files still finds the closest upload within 30s.
+	point := base.Add(2*time.Minute + 20*time.Second)
+	q := metaQuery{Tenant: tenant.Default, Start: point, End: point}
+	if got, err := h.reader.Series(t.Context(), q); err != nil || len(got) != 3 {
+		t.Fatalf("series in upload gap = %v, %v", got, err)
+	}
+	if got, err := h.reader.Stats(t.Context(), q); err != nil || got.Entries != 0 {
+		t.Fatalf("stats in upload gap = %+v, %v", got, err)
+	}
+}
+
+// TestMetaSQLInclusiveEnd distinguishes file discovery from exact row counts.
 func TestMetaSQLInclusiveEnd(t *testing.T) {
 	base := plantest.T0.Add(time.Minute)
 	files := []plantest.File{{
@@ -521,15 +562,15 @@ func TestMetaSQLInclusiveEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(values, []string{"at", "before"}) {
-		t.Fatalf("LabelValues = %v, want the row exactly at End and the one before", values)
+	if !slices.Equal(values, []string{"after", "at", "before"}) {
+		t.Fatalf("LabelValues = %v, want all values in the overlapping file", values)
 	}
 	sets, err := r.Series(t.Context(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sets) != 2 {
-		t.Fatalf("Series = %v, want two sets (the row after End must be excluded)", sets)
+	if len(sets) != 3 {
+		t.Fatalf("Series = %v, want three sets in the overlapping file", sets)
 	}
 	stats, err := r.Stats(t.Context(), q)
 	if err != nil {
@@ -540,13 +581,11 @@ func TestMetaSQLInclusiveEnd(t *testing.T) {
 	}
 
 	// A nanosecond End over stored whole microseconds still includes the row
-	// at floor(End); one nanosecond later it must not.
+	// at floor(End) but excludes the next whole microsecond.
 	nsQuery := q
 	nsQuery.End = base.Add(500 * time.Nanosecond)
-	if values, err := r.LabelValues(t.Context(), nsQuery, "slot"); err != nil {
-		t.Fatal(err)
-	} else if !slices.Equal(values, []string{"at", "before"}) {
-		t.Fatalf("nanosecond End LabelValues = %v, want the whole-microsecond row at End included", values)
+	if got, err := r.Stats(t.Context(), nsQuery); err != nil || got.Entries != 2 {
+		t.Fatalf("nanosecond End Stats = %+v, %v", got, err)
 	}
 }
 
@@ -1373,15 +1412,16 @@ func TestMetaSQLVolumeORGrouping(t *testing.T) {
 	// both arms and rows without env never match.
 	presence := window
 	presence.Groups = [][]plan.Matcher{{metaEq("service_name", "s")}, {metaEq("service_name", "t")}}
-	pr := openMetaReader(t, []plantest.File{{
-		Tenant: tenant.Default, Stream: "p",
-		Rows: []plan.Row{
+	pr := openMetaReader(t, []plantest.File{
+		{Tenant: tenant.Default, Stream: "s", Rows: []plan.Row{
 			metaRow(start, "aa", "service_name", "s", "env", "prod"),
 			metaRow(start, "b", "service_name", "s"),
+		}},
+		{Tenant: tenant.Default, Stream: "t", Rows: []plan.Row{
 			metaRow(start, "cc", "service_name", "t", "env", "dev"),
 			metaRow(start, "d", "service_name", "t"),
-		},
-	}})
+		}},
+	})
 	got, err = pr.Volume(t.Context(), metaVolumeRequest{Query: presence, TargetLabels: []string{"env"}})
 	if err != nil {
 		t.Fatal(err)
@@ -1671,8 +1711,8 @@ func TestMetaSQLListingSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := env.cat.lastFilter()
-	if f.Tenant != tenant.Default || !f.From.Equal(q.Start) || !f.Through.Equal(q.End.Add(time.Nanosecond)) {
-		t.Fatalf("listing filter = %+v, want tenant/start/end+1ns", f)
+	if f.Tenant != tenant.Default || !f.From.Equal(q.Start.Truncate(time.Millisecond)) || !f.Through.Equal(q.End.Truncate(time.Millisecond).Add(time.Millisecond)) {
+		t.Fatalf("listing filter = %+v, want inclusive endpoint milliseconds", f)
 	}
 	if f.Stream != "api" {
 		t.Fatalf("listing stream = %q, want api (sole selector forces it)", f.Stream)

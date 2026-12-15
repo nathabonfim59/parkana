@@ -137,6 +137,11 @@ and which pipelines apply. `-stream.labels` lists the labels that name it, and
 the first one present wins (default `service_name,job`). Logs with none of
 them go to the `default` stream.
 
+Set the same `-stream.labels` on every role, and keep the order once logs are
+stored. Queries use it to decide which streams a selector can match, so after a
+change `{service_name="checkout"}` may miss older logs that were stored under
+another label's stream.
+
 `-ingest.promoted-labels` turns chosen labels into their own Parquet columns
 per stream (default `*=level`: `level` everywhere). Promote labels you filter
 on often and whose values are few; leave high-cardinality labels in the label

@@ -100,6 +100,55 @@ func RunSource(t *testing.T, newSource func(t *testing.T, files []File) plan.Sou
 		}
 	})
 
+	t.Run("EntryEqual", func(t *testing.T) {
+		entryEqualSets := map[string][]plan.EntryEqual{
+			"meta-trace-hit":          {{Name: "trace_id", Value: "t0005"}},
+			"meta-trace-retry-diff":   {{Name: "trace_id", Value: "retry-differs"}},
+			"meta-trace-miss":         {{Name: "trace_id", Value: "no-such-trace"}},
+			"meta-trace-empty":        {{Name: "trace_id", Value: ""}},
+			"meta-run":                {{Name: "run", Value: "r1"}},
+			"promoted-and-map-level":  {{Name: "level", Value: "error"}},
+			"label-absent-empty":      {{Name: "level", Value: ""}},
+			"map-env":                 {{Name: "env", Value: "dev"}},
+			"case-promoted-Level":     {{Name: "Level", Value: "High"}},
+			"case-promoted-absent":    {{Name: "Level", Value: ""}, {Name: "level", Value: "info"}},
+			"case-base-names":         {{Name: "LINE", Value: "x"}, {Name: "Labels", Value: "y"}},
+			"combined-label-and-meta": {{Name: "level", Value: "warn"}, {Name: "trace_id", Value: "t0005"}},
+			"absent-key-empty":        {{Name: "no_such_key", Value: ""}},
+			"absent-key-nonempty":     {{Name: "no_such_key", Value: "v"}},
+		}
+		for ename, eqs := range sortedMap(entryEqualSets) {
+			for _, mname := range []string{"stream", "regexp-alternation", "job-only"} {
+				for _, dir := range []plan.Direction{plan.Forward, plan.Backward} {
+					sel := plan.Selection{
+						Tenant:     tenant.Default,
+						Matchers:   matcherSets[mname],
+						EntryEqual: eqs,
+						From:       from,
+						Through:    through,
+						Direction:  dir,
+					}
+					t.Run(fmt.Sprintf("select/%s/%s/%s", ename, mname, dir), func(t *testing.T) { compareSelect(t, src, ref, sel) })
+					sel.Limit = 5
+					t.Run(fmt.Sprintf("limit/%s/%s/%s", ename, mname, dir), func(t *testing.T) { compareSelect(t, src, ref, sel) })
+				}
+				sel := plan.Selection{
+					Tenant:     tenant.Default,
+					Matchers:   matcherSets[mname],
+					EntryEqual: eqs,
+					From:       from,
+					Through:    through,
+				}
+				agg := plan.BucketAgg{Width: time.Minute, Origin: T0}
+				t.Run(fmt.Sprintf("agg/%s/%s", ename, mname), func(t *testing.T) { compareAggregate(t, src, ref, sel, agg) })
+				agg.IncludeMeta = true
+				t.Run(fmt.Sprintf("agg-meta/%s/%s", ename, mname), func(t *testing.T) { compareAggregate(t, src, ref, sel, agg) })
+				agg.MetaKeys = []string{"run"}
+				t.Run(fmt.Sprintf("agg-metakeys/%s/%s", ename, mname), func(t *testing.T) { compareAggregate(t, src, ref, sel, agg) })
+			}
+		}
+	})
+
 	t.Run("TimeRange", func(t *testing.T) {
 		b := T0.Add(60 * time.Second)
 		ranges := map[string][2]time.Time{
@@ -170,15 +219,34 @@ func RunSource(t *testing.T, newSource func(t *testing.T, files []File) plan.Sou
 				sel := plan.Selection{Tenant: tenant.Default, Matchers: matcherSets[mname], From: from, Through: through}
 				t.Run(fmt.Sprintf("%s/meta/%s", aname, mname), func(t *testing.T) { compareAggregate(t, src, ref, sel, metaAgg) })
 			}
+			// MetaKeys: project structured metadata before grouping while
+			// preserving full-metadata deduplication of stored rows.
+			metaKeySets := map[string][]string{
+				"trace-id":  {"trace_id"},
+				"run":       {"run"},
+				"absent":    {"no_such_meta"},
+				"dup-multi": {"run", "trace_id", "run"},
+			}
+			for kname, keys := range sortedMap(metaKeySets) {
+				projAgg := metaAgg
+				projAgg.MetaKeys = keys
+				for _, mname := range []string{"stream", "job-only", "regexp-alternation"} {
+					sel := plan.Selection{Tenant: tenant.Default, Matchers: matcherSets[mname], From: from, Through: through}
+					t.Run(fmt.Sprintf("%s/meta-keys/%s/%s", aname, kname, mname), func(t *testing.T) { compareAggregate(t, src, ref, sel, projAgg) })
+				}
+			}
 		}
 	})
 
 	t.Run("Invalid", func(t *testing.T) {
 		bad := map[string]plan.Selection{
-			"no-matchers": {Tenant: tenant.Default, From: from, Through: through},
-			"no-range":    {Tenant: tenant.Default, Matchers: matcherSets["stream"]},
-			"bad-tenant":  {Tenant: "a/b", Matchers: matcherSets["stream"], From: from, Through: through},
-			"raw-matcher": {Tenant: tenant.Default, Matchers: []plan.Matcher{{Type: plan.MatchRegexp, Name: "a", Value: "x"}}, From: from, Through: through},
+			"no-matchers":           {Tenant: tenant.Default, From: from, Through: through},
+			"no-range":              {Tenant: tenant.Default, Matchers: matcherSets["stream"]},
+			"bad-tenant":            {Tenant: "a/b", Matchers: matcherSets["stream"], From: from, Through: through},
+			"raw-matcher":           {Tenant: tenant.Default, Matchers: []plan.Matcher{{Type: plan.MatchRegexp, Name: "a", Value: "x"}}, From: from, Through: through},
+			"empty-entryequal":      {Tenant: tenant.Default, Matchers: matcherSets["stream"], EntryEqual: []plan.EntryEqual{{Name: "", Value: "x"}}, From: from, Through: through},
+			"invalid-utf8-ee-name":  {Tenant: tenant.Default, Matchers: matcherSets["stream"], EntryEqual: []plan.EntryEqual{{Name: "a\xff", Value: "x"}}, From: from, Through: through},
+			"invalid-utf8-ee-value": {Tenant: tenant.Default, Matchers: matcherSets["stream"], EntryEqual: []plan.EntryEqual{{Name: "a", Value: "\xff"}}, From: from, Through: through},
 		}
 		for name, sel := range sortedMap(bad) {
 			t.Run(name, func(t *testing.T) {
@@ -193,6 +261,12 @@ func RunSource(t *testing.T, newSource func(t *testing.T, files []File) plan.Sou
 		sel := plan.Selection{Tenant: tenant.Default, Matchers: matcherSets["stream"], From: from, Through: through}
 		if _, err := collect(src.Aggregate(t.Context(), sel, plan.BucketAgg{Origin: T0})); err == nil {
 			t.Error("Aggregate with zero width: no error")
+		}
+		if _, err := collect(src.Aggregate(t.Context(), sel, plan.BucketAgg{Width: time.Minute, Origin: T0, MetaKeys: []string{"trace_id"}})); err == nil {
+			t.Error("Aggregate with MetaKeys and IncludeMeta=false: no error")
+		}
+		if _, err := collect(src.Aggregate(t.Context(), sel, plan.BucketAgg{Width: time.Minute, Origin: T0, IncludeMeta: true, MetaKeys: []string{"a\xff"}})); err == nil {
+			t.Error("Aggregate with invalid UTF-8 MetaKeys: no error")
 		}
 	})
 
@@ -375,11 +449,20 @@ func compareAggregate(t *testing.T, src, ref plan.Source, sel plan.Selection, ag
 		} else if b.Meta != nil {
 			meta = "unexpected " + b.Meta.String()
 		}
-		return fmt.Sprintf("%d|%s|%s|%d|%d", b.Start.UnixMicro(), b.Labels, meta, b.Count, b.Bytes)
+		return fmt.Sprintf("%d|%s|%s|%t|%d|%d", b.Start.UnixMicro(), b.Labels, meta, b.HasOmittedMeta, b.Count, b.Bytes)
+	}
+	cmpBool := func(a, b bool) int {
+		if a == b {
+			return 0
+		}
+		if !a {
+			return -1
+		}
+		return 1
 	}
 	order := func(a, b plan.Bucket) int {
 		return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.Labels.String(), b.Labels.String()),
-			cmp.Compare(a.Meta.String(), b.Meta.String()))
+			cmp.Compare(a.Meta.String(), b.Meta.String()), cmpBool(a.HasOmittedMeta, b.HasOmittedMeta))
 	}
 	slices.SortFunc(got, order)
 	slices.SortFunc(want, order)

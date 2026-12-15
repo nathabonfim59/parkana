@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nathabonfim59/parkana/internal/plan"
 )
@@ -81,6 +82,54 @@ func compileLabelFilterBinary(b *LabelFilterBinary) (pipelineStage, error) {
 		return nil, err
 	}
 	return labelFilterStage{f: f}, nil
+}
+
+// pushableEntryEqual extracts plan.EntryEqual pairs from st when st is a pure
+// string-equality label filter (or AND/comma conjunction of them) that storage
+// can evaluate identically to the Go stage before any mutating stage runs.
+// Special names (__*), collision-suffixed names (*_extracted), invalid UTF-8
+// names or values, non-equality operators, typed comparisons and anything
+// joined with OR stay in Go.
+func pushableEntryEqual(st Stage) ([]plan.EntryEqual, bool) {
+	switch e := st.(type) {
+	case *LabelFilterLeaf:
+		return pushableEntryEqualExpr(e)
+	case *LabelFilterBinary:
+		return pushableEntryEqualExpr(e)
+	default:
+		return nil, false
+	}
+}
+
+func pushableEntryEqualExpr(expr LabelFilterExpr) ([]plan.EntryEqual, bool) {
+	switch e := expr.(type) {
+	case *LabelFilterLeaf:
+		if e.Op != OpLabelEq || e.Value.Kind != StringValue {
+			return nil, false
+		}
+		if e.Label == "" || e.Label == detectedLevel || strings.HasPrefix(e.Label, "__") || strings.HasSuffix(e.Label, duplicateSuffix) {
+			return nil, false
+		}
+		if !utf8.ValidString(e.Label) || !utf8.ValidString(e.Value.Str) {
+			return nil, false
+		}
+		return []plan.EntryEqual{{Name: e.Label, Value: e.Value.Str}}, true
+	case *LabelFilterBinary:
+		if e.Op == OpFilterOr {
+			return nil, false
+		}
+		lhs, ok := pushableEntryEqualExpr(e.LHS)
+		if !ok {
+			return nil, false
+		}
+		rhs, ok := pushableEntryEqualExpr(e.RHS)
+		if !ok {
+			return nil, false
+		}
+		return append(lhs, rhs...), true
+	default:
+		return nil, false
+	}
 }
 
 func compileLabelFilterExpr(expr LabelFilterExpr) (labelFilterer, error) {

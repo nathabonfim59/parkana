@@ -21,6 +21,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -158,12 +160,12 @@ func (e *Engine) evalRangeSeriesRaw(ctx context.Context, src plan.Source, a *Ran
 	}
 
 	if opts.aggregate {
-		proj, filters, ok, err := compileAggregatePipeline(a.Range)
+		proj, filters, entryEqual, ok, err := compileAggregatePipeline(a.Range)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			return e.evalAggregateRange(ctx, src, p, a, windows, grid, single, proj, filters, opts.group)
+			return e.evalAggregateRange(ctx, src, p, a, windows, grid, single, proj, filters, entryEqual, opts.group)
 		}
 	}
 
@@ -182,6 +184,7 @@ func (e *Engine) evalSelectRange(ctx context.Context, src plan.Source, p plan.Pa
 	if err != nil {
 		return nil, err
 	}
+	c.detectLevel = c.detectLevel || groupNeedsLevel(ctx, group)
 	sel := rangeSelection(c, p, windows)
 	// No Select call may start after cancellation.
 	if err := ctx.Err(); err != nil {
@@ -195,7 +198,7 @@ func (e *Engine) evalSelectRange(ctx context.Context, src plan.Source, p plan.Pa
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("logql: select: %w", err)
 		}
-		entry, keep, err := c.process(ctx, p.Tenant, row)
+		entry, keep, err := c.processStored(ctx, p.Tenant, row)
 		if err != nil {
 			return nil, err
 		}
@@ -240,6 +243,7 @@ func rangeSelection(c *CompiledLogQuery, p plan.Params, windows []metricWindow) 
 		Tenant:      p.Tenant,
 		Matchers:    slices.Clone(c.matchers),
 		LineFilters: slices.Clone(c.pushdown),
+		EntryEqual:  slices.Clone(c.entryEqual),
 		From:        windows[0].from,
 		Through:     windows[len(windows)-1].through,
 		// Direction only orders Select rows; bucketing ignores it, but Forward
@@ -256,28 +260,47 @@ func gridIndex(grid metricGrid, ts time.Time) int64 {
 // evalAggregateRange answers the same windows from plan.Source.Aggregate. With
 // single it issues exactly one Aggregate call over the union of every window;
 // otherwise (a range wider than maxBucketsPerWindow buckets) it issues one
-// exact call per window. BucketAgg.IncludeMeta makes each bucket carry its
-// stream labels and structured metadata, which the shared entry helpers
-// project with the label-only pipeline and the enclosing grouping, then merge
-// before the per-window sums.
-func (e *Engine) evalAggregateRange(ctx context.Context, src plan.Source, p plan.Params, a *RangeAgg, windows []metricWindow, grid metricGrid, single bool, proj bucketProjection, filters []plan.LineFilter, group []string) ([]*metricSeries, error) {
+// exact call per window. aggregateMetaSpec narrows BucketAgg.MetaKeys to the
+// structured metadata names that can affect the result; if a bucket triggers a
+// rare builder-mutation corner case or error state under narrowing, it falls
+// back to all metadata so results stay identical in every case.
+func (e *Engine) evalAggregateRange(ctx context.Context, src plan.Source, p plan.Params, a *RangeAgg, windows []metricWindow, grid metricGrid, single bool, proj bucketProjection, filters []plan.LineFilter, entryEqual []plan.EntryEqual, group []string) ([]*metricSeries, error) {
+	return e.evalAggregateRangeWithMeta(ctx, src, p, a, windows, grid, single, proj, filters, entryEqual, group, false)
+}
+
+func (e *Engine) evalAggregateRangeWithMeta(ctx context.Context, src plan.Source, p plan.Params, a *RangeAgg, windows []metricWindow, grid metricGrid, single bool, proj bucketProjection, filters []plan.LineFilter, entryEqual []plan.EntryEqual, group []string, allMeta bool) ([]*metricSeries, error) {
 	base := plan.Selection{
 		Tenant:      p.Tenant,
 		Matchers:    slices.Clone(a.Range.Pipeline.Selector.Matchers),
 		LineFilters: slices.Clone(filters),
+		EntryEqual:  slices.Clone(entryEqual),
 		// Aggregate ignores Direction and Limit.
 		Direction: plan.Backward,
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("logql: aggregate: %w", err)
 	}
+	includeMeta := true
+	var metaKeys []string
+	if !allMeta {
+		includeMeta, metaKeys = aggregateMetaSpec(proj, group)
+	}
+	narrowed := !includeMeta || len(metaKeys) > 0
+
+	aggregate := src.Aggregate
+	if proj.detectLevel || groupNeedsLevel(ctx, group) {
+		aggregate = func(ctx context.Context, sel plan.Selection, agg plan.BucketAgg) iter.Seq2[plan.Bucket, error] {
+			return levelBuckets(ctx, src, sel, agg)
+		}
+	}
 	var set metricSet
 	if single {
 		sel := base
 		sel.From = grid.origin
 		sel.Through = windows[len(windows)-1].through
-		agg := plan.BucketAgg{Width: grid.width, Origin: grid.origin, IncludeMeta: true}
-		for b, err := range src.Aggregate(ctx, sel, agg) {
+		agg := plan.BucketAgg{Width: grid.width, Origin: grid.origin, IncludeMeta: includeMeta, MetaKeys: metaKeys}
+		needAll := false
+		for b, err := range aggregate(ctx, sel, agg) {
 			if err != nil {
 				return nil, fmt.Errorf("logql: aggregate: %w", err)
 			}
@@ -291,11 +314,21 @@ func (e *Engine) evalAggregateRange(ctx context.Context, src plan.Source, p plan
 			if !windowCoversBucket(windows, idx) {
 				continue
 			}
-			identity, err := proj.apply(ctx, b, group)
+			identity, action, err := proj.applyChecked(ctx, b, group, narrowed)
 			if err != nil {
 				return nil, err
 			}
+			if action == skipBucket {
+				continue
+			}
+			if action == retryBucket {
+				needAll = true
+				break
+			}
 			set.get(identity).add(idx, b.Count, b.Bytes)
+		}
+		if needAll {
+			return e.evalAggregateRangeWithMeta(ctx, src, p, a, windows, grid, single, proj, filters, entryEqual, group, true)
 		}
 		// The Source may cancel the request after its final yield; the finished
 		// work is not a success path.
@@ -318,19 +351,27 @@ func (e *Engine) evalAggregateRange(ctx context.Context, src plan.Source, p plan
 		}
 		sel := base
 		sel.From, sel.Through = w.from, w.through
-		agg := plan.BucketAgg{Width: w.through.Sub(w.from), Origin: w.from, IncludeMeta: true}
+		agg := plan.BucketAgg{Width: w.through.Sub(w.from), Origin: w.from, IncludeMeta: includeMeta, MetaKeys: metaKeys}
 		totals := make(map[string]metricBucket, 8)
 		labels := make(map[string]logs.Labels, 8)
-		for b, err := range src.Aggregate(ctx, sel, agg) {
+		needAll := false
+		for b, err := range aggregate(ctx, sel, agg) {
 			if err != nil {
 				return nil, fmt.Errorf("logql: aggregate: %w", err)
 			}
 			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("logql: aggregate: %w", err)
 			}
-			identity, err := proj.apply(ctx, b, group)
+			identity, action, err := proj.applyChecked(ctx, b, group, narrowed)
 			if err != nil {
 				return nil, err
+			}
+			if action == skipBucket {
+				continue
+			}
+			if action == retryBucket {
+				needAll = true
+				break
 			}
 			key := identity.String()
 			t := totals[key]
@@ -338,6 +379,9 @@ func (e *Engine) evalAggregateRange(ctx context.Context, src plan.Source, p plan
 			t.bytes += b.Bytes
 			totals[key] = t
 			labels[key] = identity
+		}
+		if needAll {
+			return e.evalAggregateRangeWithMeta(ctx, src, p, a, windows, grid, single, proj, filters, entryEqual, group, true)
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("logql: aggregate: %w", err)
@@ -585,14 +629,28 @@ func withoutGroupLabels(ls logs.Labels, groups []string) logs.Labels {
 // semantics are identical to the Select path, and builds the bucket entry
 // through the same addEntryMetadata helper as a stored row.
 type bucketProjection struct {
-	stages []pipelineStage
+	stages      []pipelineStage
+	detectLevel bool
 }
 
-// apply returns one bucket's metric identity after the projection and the
-// enclosing vector aggregation's injected grouping. A6's drop/keep stages
-// cancel through ctx and never reject a bucket; the bucket's stream labels and
-// metadata are cloned because Buckets may share backing arrays between yields.
-func (p bucketProjection) apply(ctx context.Context, b plan.Bucket, group []string) (logs.Labels, error) {
+type bucketAction int
+
+const (
+	useBucket bucketAction = iota
+	skipBucket
+	retryBucket
+)
+
+// applyChecked runs the bucket projection and, when narrowed is true, reports
+// whether the caller must retry with full metadata to preserve exact Loki
+// semantics. Because aggregateMetaSpec always retains __error__ and
+// __error_details__ whenever MetaKeys is non-empty, any omitted metadata entry
+// (b.HasOmittedMeta) is guaranteed to be an ordinary metadata label that flips
+// builderMutated without affecting grouped keys or error state. Consequently
+// non-error buckets never trigger a rerun, and fallback happens only on a
+// surviving error state with omitted metadata (so the error text reports the
+// complete series identity).
+func (p bucketProjection) applyChecked(ctx context.Context, b plan.Bucket, group []string, narrowed bool) (logs.Labels, bucketAction, error) {
 	e := &logEntry{
 		labels: slices.Clone(b.Labels),
 		// base is only read (baseHas) and must stay the immutable stored label
@@ -600,9 +658,16 @@ func (p bucketProjection) apply(ctx context.Context, b plan.Bucket, group []stri
 		base: b.Labels,
 	}
 	addEntryMetadata(e, b.Meta)
+	if b.HasOmittedMeta {
+		e.builderMutated = true
+	}
 	for _, st := range p.stages {
-		if _, err := st.process(ctx, e); err != nil {
-			return nil, err
+		keep, err := st.process(ctx, e)
+		if err != nil {
+			return nil, skipBucket, err
+		}
+		if !keep {
+			return nil, skipBucket, nil
 		}
 	}
 	// A metadata label literally named __error__ feeds the builder error state
@@ -610,45 +675,166 @@ func (p bucketProjection) apply(ctx context.Context, b plan.Bucket, group []stri
 	// drop cleared it. Loki checks the metric after the whole pipeline, and its
 	// HasErr path ignores any grouping.
 	if e.err != "" {
-		return nil, metricPipelineErr(e, metricBuilderIdentity(e, nil, ""))
+		if narrowed && b.HasOmittedMeta {
+			return nil, retryBucket, nil
+		}
+		return nil, skipBucket, metricPipelineErr(e, metricBuilderIdentity(e, nil, ""))
 	}
-	return metricProjectedIdentity(e, group), nil
+	return metricProjectedIdentity(e, group), useBucket, nil
+}
+
+// aggregateMetaSpec chooses the narrowest BucketAgg metadata projection that
+// preserves exact results for proj and group:
+//   - (false, nil): no metadata key can affect the result.
+//   - (true, keys): only the sorted unique names in keys can affect the result.
+//   - (true, nil):  fall back to all metadata.
+//
+// Whenever a name can reach the result, both the name and its "_extracted"-
+// stripped base are included because addEntryMetadata suffixes metadata keys
+// that collide with a base stream label. Whenever MetaKeys is non-empty, both
+// __error__ and __error_details__ are always included so Bucket.HasOmittedMeta
+// reflects only ordinary metadata entries that mutate builder state.
+func aggregateMetaSpec(proj bucketProjection, group []string) (includeMeta bool, metaKeys []string) {
+	dropErr := dropsErrorUnconditionally(proj.stages)
+	if group != nil {
+		if len(group) == 0 && dropErr {
+			return false, nil
+		}
+		keys := make(map[string]struct{}, len(group)+2)
+		for _, name := range group {
+			addNeededMetaKey(keys, name)
+		}
+		keys[errorLabel] = struct{}{}
+		keys[errorDetailsLabel] = struct{}{}
+		return true, slices.Sorted(maps.Keys(keys))
+	}
+
+	// Without an enclosing sum by(...), a non-empty | keep stage still bounds
+	// the surviving labels to its target names plus the three special labels
+	// keep always preserves.
+	var allowed map[string]struct{}
+	for _, st := range proj.stages {
+		ks, ok := st.(keepStage)
+		if !ok || len(ks.targets) == 0 {
+			continue
+		}
+		cur := make(map[string]struct{}, len(ks.targets))
+		for _, t := range ks.targets {
+			if t.Matcher != nil {
+				cur[t.Matcher.Name] = struct{}{}
+			} else {
+				cur[t.Name] = struct{}{}
+			}
+		}
+		if allowed == nil {
+			allowed = cur
+			continue
+		}
+		maps.DeleteFunc(allowed, func(k string, _ struct{}) bool {
+			_, ok := cur[k]
+			return !ok
+		})
+	}
+	if allowed == nil {
+		return true, nil
+	}
+	keys := make(map[string]struct{}, len(allowed)+3)
+	for name := range allowed {
+		addNeededMetaKey(keys, name)
+	}
+	keys[preserveErrorLabel] = struct{}{}
+	keys[errorDetailsLabel] = struct{}{}
+	keys[errorLabel] = struct{}{}
+	return true, slices.Sorted(maps.Keys(keys))
+}
+
+// addNeededMetaKey inserts name and, when name ends in "_extracted", its
+// collision base into set.
+func addNeededMetaKey(set map[string]struct{}, name string) {
+	if name == "" {
+		return
+	}
+	set[name] = struct{}{}
+	if base, ok := strings.CutSuffix(name, duplicateSuffix); ok && base != "" {
+		set[base] = struct{}{}
+	}
+}
+
+// dropsErrorUnconditionally reports whether stages contain a plain
+// `| drop __error__` target (not a conditional matcher) that always clears the
+// builder error state.
+func dropsErrorUnconditionally(stages []pipelineStage) bool {
+	for _, st := range stages {
+		ds, ok := st.(dropStage)
+		if !ok {
+			continue
+		}
+		for _, t := range ds.targets {
+			if t.Matcher == nil && isErrorLabel(t.Name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // compileAggregatePipeline compiles a range pipeline for the Aggregate fast
-// path. It succeeds only when every stage is a line filter plan.Selection can
-// express, or a label-only drop/keep: such a pipeline cannot reject a row or
-// change the line, so count and bytes totals are unaffected and only the final
-// label set changes. Parsers, label filters, formatting and unwrap force the
-// Select path, whose rows carry the parsed labels Aggregate cannot see.
-func compileAggregatePipeline(r *LogRange) (bucketProjection, []plan.LineFilter, bool, error) {
+// path. It succeeds only when every stage is a pushable line filter, a
+// pushable EntryEqual before any drop/keep, a level filter or drop/keep: such a
+// pipeline cannot change the line and each bucket has a single level after
+// levelBuckets, so count and bytes totals match the
+// Select path exactly. Parsers, other label filters, formatting and unwrap
+// force the Select path.
+func compileAggregatePipeline(r *LogRange) (bucketProjection, []plan.LineFilter, []plan.EntryEqual, bool, error) {
 	var (
-		proj    bucketProjection
-		filters []plan.LineFilter
+		proj       bucketProjection
+		filters    []plan.LineFilter
+		entryEqual []plan.EntryEqual
+		projSeen   bool
 	)
+	if !portableMatchers(r.Pipeline.Selector.Matchers) {
+		return bucketProjection{}, nil, nil, false, nil
+	}
 	for _, st := range r.Pipeline.Stages {
 		switch st := st.(type) {
 		case *LineFilter:
 			m, err := compileLineFilter(st)
 			if err != nil {
-				return bucketProjection{}, nil, false, err
+				return bucketProjection{}, nil, nil, false, err
 			}
 			fs, ok := pushableLineFilters(m)
 			if !ok {
-				return bucketProjection{}, nil, false, nil
+				return bucketProjection{}, nil, nil, false, nil
 			}
 			filters = append(filters, fs...)
 		case *Drop, *Keep:
+			proj.detectLevel = proj.detectLevel || stageNeedsLevel(st)
+			projSeen = true
 			ps, err := compileStage(st)
 			if err != nil {
-				return bucketProjection{}, nil, false, err
+				return bucketProjection{}, nil, nil, false, err
 			}
 			proj.stages = append(proj.stages, ps)
 		default:
-			return bucketProjection{}, nil, false, nil
+			if f, ok := st.(LabelFilterExpr); ok && onlyLevelFilter(f) {
+				ps, err := compileStage(st)
+				if err != nil {
+					return bucketProjection{}, nil, nil, false, err
+				}
+				proj.stages = append(proj.stages, ps)
+				proj.detectLevel = true
+				continue
+			}
+			if !projSeen {
+				if eqs, ok := pushableEntryEqual(st); ok {
+					entryEqual = append(entryEqual, eqs...)
+					continue
+				}
+			}
+			return bucketProjection{}, nil, nil, false, nil
 		}
 	}
-	return proj, filters, true, nil
+	return proj, filters, entryEqual, true, nil
 }
 
 // compareLabels orders label sets lexicographically by their canonical form.

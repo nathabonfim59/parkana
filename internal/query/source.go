@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/nathabonfim59/parkana/internal/catalog"
-	"github.com/nathabonfim59/parkana/internal/logs"
 	"github.com/nathabonfim59/parkana/internal/plan"
 	"github.com/nathabonfim59/parkana/internal/tenant"
 )
@@ -44,6 +43,9 @@ type source struct {
 	cat          catalog.Catalog
 	resolve      fileResolver
 	streamLabels []string
+	// parallel is how many files one query leases at a time; below 2 they
+	// are leased one after another.
+	parallel int
 
 	// sidecars decodes search sidecars for index pruning; nil disables it
 	// and every listed file stays a scan candidate.
@@ -65,6 +67,9 @@ type sourceOptions struct {
 	// metrics receives the scanned/pruned file and byte counters; nil
 	// disables counting.
 	metrics *scanMetrics
+	// parallel is how many files one query leases at a time, for resolvers
+	// that download them; 0 leases one after another.
+	parallel int
 	// logger receives sidecar failure debug logs; nil discards.
 	logger *slog.Logger
 }
@@ -88,6 +93,7 @@ func newSourceWithOptions(db *sql.DB, cat catalog.Catalog, resolve fileResolver,
 		cat:          cat,
 		resolve:      resolve,
 		streamLabels: slices.Clone(streamLabels),
+		parallel:     opts.parallel,
 		sidecars:     opts.sidecars,
 		metrics:      opts.metrics,
 		log:          cmpLogger(opts.logger),
@@ -108,6 +114,10 @@ func newSourceWithOptions(db *sql.DB, cat catalog.Catalog, resolve fileResolver,
 // yields no duplicates. After the first row the sort has consumed all inputs,
 // so later file deletion cannot corrupt what remains of the iteration and a
 // failure there is reported, never retried.
+//
+// A Selection with a Limit goes through selectLimited instead, which reads the
+// range in time slices and stops once the limit is full. Its attempt covers
+// every slice, and it too yields nothing before the attempt has succeeded.
 func (s *source) Select(ctx context.Context, sel plan.Selection) iter.Seq2[plan.Row, error] {
 	return func(yield func(plan.Row, error) bool) {
 		if err := sel.Validate(); err != nil {
@@ -118,9 +128,29 @@ func (s *source) Select(ctx context.Context, sel plan.Selection) iter.Seq2[plan.
 			yield(plan.Row{}, fmt.Errorf("query: select: %w", err))
 			return
 		}
-		rows, err := s.openRows(ctx, sel, func(groups []fileGroup) selectQuery {
-			return selectSQL(sel, groups)
-		})
+		processed, _ := ctx.Value(processedLinesKey{}).(*processedLines)
+		var rows *primedRows
+		var err error
+		if sel.Limit > 0 {
+			var buffered []plan.Row
+			buffered, rows, err = s.selectLimited(ctx, sel)
+			for _, r := range buffered {
+				if ctx.Err() != nil {
+					break
+				}
+				processed.add(1, int64(len(r.Line)))
+				if !yield(r, nil) {
+					return
+				}
+			}
+			if err == nil && rows == nil && ctx.Err() != nil {
+				err = fmt.Errorf("query: select: %w", ctx.Err())
+			}
+		} else {
+			rows, err = s.openRows(ctx, sel, [][]plan.Matcher{sel.Matchers}, func(groups []fileGroup) selectQuery {
+				return selectSQL(sel, groups)
+			})
+		}
 		if err != nil {
 			yield(plan.Row{}, err)
 			return
@@ -135,6 +165,7 @@ func (s *source) Select(ctx context.Context, sel plan.Selection) iter.Seq2[plan.
 				yield(plan.Row{}, errors.Join(err, rows.Close()))
 				return
 			}
+			processed.add(1, int64(len(r.Line)))
 			if !yield(r, nil) {
 				return
 			}
@@ -168,36 +199,69 @@ func groupFiles(files []catalog.File, paths []string) []fileGroup {
 	return groups
 }
 
-// listObjects returns the catalog files sel can read. The catalog is listed
-// exactly once, by tenant, time overlap and the derived stream; label
-// equality pruning then runs here through catalog.Filter.Matches itself —
-// never reimplemented — over a filter whose Match map holds every MatchEqual
-// matcher of sel, empty values included. Running it in the querier instead of
-// pushing Match into the listing keeps one catalog pass and lets the
-// pruned_labels counter record exactly the files the method rejects: since
-// the listing already enforced tenant, stream, time and liveness, every
-// rejection is a complete-summary label rejection. Matches keeps files whose
-// summary is incomplete (LabelsComplete false, the pre-phase-3 rows) or has
-// no entry for a constrained label (the label is not promoted there, so its
-// values live only in the labels map), and per-group SQL predicates re-check
-// every matcher exactly, so pruning can never change results.
-func (s *source) listObjects(ctx context.Context, sel plan.Selection) ([]catalog.File, error) {
+// listObjects returns the catalog files in sel's tenant and time range that
+// can hold rows at least one of arms matches. arms are OR-combined matcher
+// lists: sel.Matchers alone for Select and Aggregate, every match[] selector
+// for a metadata request. An arm without matchers keeps every file.
+//
+// The catalog is listed exactly once, by tenant, time overlap and, when the
+// arms force a single one, stream. When they force a finite set of streams
+// (service_name=~"a|b"), files of other streams are dropped here, uncounted,
+// exactly as a single-stream listing never returns them.
+//
+// Label pruning then runs in the querier instead of in the listing, which
+// keeps one catalog pass and lets the pruned_labels counter record exactly the
+// files it rejects: those every arm excludes. Equalities go through
+// catalog.Filter.Matches itself, over a filter whose Match map holds every
+// MatchEqual matcher, empty values included; the other matchers go through
+// labelsExclude. Both keep files whose summary is incomplete (LabelsComplete
+// false, the pre-phase-3 rows) or has no entry for a constrained label (the
+// label is not promoted there, so its values live only in the labels map), and
+// per-group SQL predicates re-check every matcher exactly, so pruning can never
+// change results.
+func (s *source) listObjects(ctx context.Context, sel plan.Selection, arms [][]plan.Matcher) ([]catalog.File, error) {
 	f := catalog.Filter{Tenant: sel.Tenant, From: sel.From, Through: sel.Through}
-	if stream, ok := deriveStream(s.streamLabels, sel.Matchers); ok {
-		f.Stream = stream
+	type armPruner struct {
+		streams []string // sorted; nil when the arm leaves the stream open
+		match   map[string]string
+		rules   []summaryRule
 	}
-	prune := f
-	prune.Match = matchEqualities(sel.Matchers)
+	pruners := make([]armPruner, len(arms))
+	var streams []string
+	bounded := true
+	for i, ms := range arms {
+		forced, ok := deriveStreams(s.streamLabels, ms)
+		bounded = bounded && ok
+		streams = append(streams, forced...)
+		pruners[i] = armPruner{streams: forced, match: matchEqualities(ms), rules: summaryRules(ms)}
+	}
+	slices.Sort(streams)
+	if streams = slices.Compact(streams); bounded && len(streams) == 1 {
+		f.Stream = streams[0]
+	}
 	var files []catalog.File
 	for file, err := range s.cat.ListFiles(ctx, f) {
 		if err != nil {
 			return nil, fmt.Errorf("query: list files: %w", err)
 		}
-		if !prune.Matches(file) {
+		if bounded && !slices.Contains(streams, file.Stream) {
+			continue
+		}
+		if !slices.ContainsFunc(pruners, func(p armPruner) bool {
+			if p.streams != nil && !slices.Contains(p.streams, file.Stream) {
+				return false
+			}
+			prune := f
+			prune.Match = p.match
+			return prune.Matches(file) && !labelsExclude(file, p.rules)
+		}) {
 			s.countFiles("pruned_labels", 1)
 			continue
 		}
 		files = append(files, file)
+	}
+	if budget, ok := ctx.Value(discoveryKey{}).(*discoveryBudget); ok {
+		return budget.take(files)
 	}
 	return files, nil
 }
@@ -308,28 +372,6 @@ func (s *source) countFiles(result string, n int) {
 	s.metrics.files.WithLabelValues(result).Add(float64(n))
 }
 
-// deriveStream returns the dataset (stream) the matchers force, following
-// the configured stream-label priority exactly as logs.Labels.StreamName
-// does at ingest. ok is false when the selector leaves the stream
-// undetermined: a priority label without an equality matcher may still be
-// present with any value, naming another dataset — a job equality alone
-// proves nothing while service_name has priority. An equality to "" forces
-// the label absent or empty, so StreamName falls through to the next key;
-// when every key is forced empty the dataset is the default stream. The
-// stream names a dataset and is never read back as a label.
-func deriveStream(streamLabels []string, ms []plan.Matcher) (stream string, ok bool) {
-	for _, key := range streamLabels {
-		v, forced := equalValue(ms, key)
-		if !forced {
-			return "", false
-		}
-		if v != "" {
-			return logs.SanitizeStream(v), true
-		}
-	}
-	return logs.DefaultStream, true
-}
-
 // equalValue returns the value the equality matchers on name force, and
 // whether one exists at all.
 func equalValue(ms []plan.Matcher, name string) (string, bool) {
@@ -346,23 +388,19 @@ func equalValue(ms []plan.Matcher, name string) (string, bool) {
 // holds and wraps the failing object's key, so a disappeared file is
 // identifiable in the error before any row is yielded.
 func (s *source) acquire(ctx context.Context, t tenant.ID, files []catalog.File) ([]string, func(), error) {
-	paths := make([]string, 0, len(files))
-	var releases []func()
-	release := func() {
-		for _, r := range releases {
-			r()
-		}
+	leases, err := acquireAll(ctx, s.resolve, t, files, s.parallel)
+	if err != nil {
+		return nil, func() {}, err
 	}
-	for _, f := range files {
-		p, rel, err := s.resolve.Acquire(ctx, t, f.Key)
-		if err != nil {
-			release()
-			return nil, func() {}, fmt.Errorf("query: acquire %s: %w", f.Key, err)
-		}
-		paths = append(paths, p)
-		releases = append(releases, rel)
+	paths := make([]string, len(leases))
+	for i, l := range leases {
+		paths[i] = l.path
 	}
-	return paths, release, nil
+	return paths, func() {
+		for _, l := range leases {
+			l.release()
+		}
+	}, nil
 }
 
 // decodeMap parses one canonical label or meta map JSON. NULL or an empty

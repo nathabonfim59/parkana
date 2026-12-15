@@ -1342,13 +1342,20 @@ func (s *service) drain(ctx context.Context, cancelWorkers context.CancelFunc, w
 	defer cancel()
 	// The deadline unblocks HTTP receipt waits and the durability watcher;
 	// tracked receipts keep whatever outcome the WAL already reached.
-	stopDeadline := context.AfterFunc(cleanCtx, func() {
+	release := func() {
 		s.deadlineOnce.Do(func() { close(s.deadlineCh) })
 		if s.watchCancel != nil {
 			s.watchCancel()
 		}
-	})
-	defer stopDeadline()
+	}
+	stopDeadline := context.AfterFunc(cleanCtx, release)
+	defer func() {
+		// The deadline can end this function before AfterFunc's goroutine has
+		// started. Stopping it then must not leave the waits blocked forever.
+		if stopDeadline() && cleanCtx.Err() != nil {
+			release()
+		}
+	}()
 	var errs []error
 	gateDrained := true
 	if err := s.gate.wait(cleanCtx); err != nil {

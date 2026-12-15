@@ -108,6 +108,9 @@ func (e *Engine) evalVectorSeriesGrid(ctx context.Context, src plan.Source, a *V
 			return nil, fmt.Errorf("logql: %w: %s requires one parameter", plan.ErrBadQuery, a.Func)
 		}
 	}
+	if a.Grouping != nil && slices.Contains(a.Grouping.Names, detectedLevel) {
+		ctx = context.WithValue(ctx, levelGroupKey{}, true)
+	}
 	grid, inputs, err := e.vectorInputsGrid(ctx, src, a, p)
 	if err != nil {
 		return nil, err

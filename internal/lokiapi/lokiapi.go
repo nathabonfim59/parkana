@@ -18,27 +18,39 @@ import (
 // Route patterns (http.ServeMux syntax). Loki accepts GET and POST for the
 // read endpoints; Grafana mostly uses GET.
 const (
-	Push           = "POST /loki/api/v1/push"
-	Query          = "GET /loki/api/v1/query"
-	QueryPost      = "POST /loki/api/v1/query"
-	QueryRange     = "GET /loki/api/v1/query_range"
-	QueryRangePost = "POST /loki/api/v1/query_range"
-	Labels         = "GET /loki/api/v1/labels"
-	LabelsPost     = "POST /loki/api/v1/labels"
-	LabelValues    = "GET /loki/api/v1/label/{name}/values"
-	Series         = "GET /loki/api/v1/series"
-	SeriesPost     = "POST /loki/api/v1/series"
-	IndexStats     = "GET /loki/api/v1/index/stats"
-	IndexVolume    = "GET /loki/api/v1/index/volume"
-	IndexVolumeRng = "GET /loki/api/v1/index/volume_range"
-	Tail           = "GET /loki/api/v1/tail"
-	BuildInfo      = "GET /loki/api/v1/status/buildinfo"
-	OTLPLogs       = "POST /v1/logs"
+	DrilldownLimits         = "GET /loki/api/v1/drilldown-limits"
+	DetectedLabels          = "GET /loki/api/v1/detected_labels"
+	DetectedLabelsPost      = "POST /loki/api/v1/detected_labels"
+	DetectedFields          = "GET /loki/api/v1/detected_fields"
+	DetectedFieldsPost      = "POST /loki/api/v1/detected_fields"
+	DetectedFieldValues     = "GET /loki/api/v1/detected_field/{name}/values"
+	DetectedFieldValuesPost = "POST /loki/api/v1/detected_field/{name}/values"
+	Patterns                = "GET /loki/api/v1/patterns"
+	PatternsPost            = "POST /loki/api/v1/patterns"
+	Push                    = "POST /loki/api/v1/push"
+	Query                   = "GET /loki/api/v1/query"
+	QueryPost               = "POST /loki/api/v1/query"
+	QueryRange              = "GET /loki/api/v1/query_range"
+	QueryRangePost          = "POST /loki/api/v1/query_range"
+	Labels                  = "GET /loki/api/v1/labels"
+	LabelsPost              = "POST /loki/api/v1/labels"
+	LabelValues             = "GET /loki/api/v1/label/{name}/values"
+	LabelValuesPost         = "POST /loki/api/v1/label/{name}/values"
+	Series                  = "GET /loki/api/v1/series"
+	SeriesPost              = "POST /loki/api/v1/series"
+	IndexStats              = "GET /loki/api/v1/index/stats"
+	IndexVolume             = "GET /loki/api/v1/index/volume"
+	IndexVolumeRng          = "GET /loki/api/v1/index/volume_range"
+	Tail                    = "GET /loki/api/v1/tail"
+	BuildInfo               = "GET /loki/api/v1/status/buildinfo"
+	OTLPLogs                = "POST /v1/logs"
 )
 
 // Endpoints lists every pattern above.
 var Endpoints = []string{
-	Push, Query, QueryPost, QueryRange, QueryRangePost, Labels, LabelsPost, LabelValues,
+	DrilldownLimits, DetectedLabels, DetectedLabelsPost, DetectedFields, DetectedFieldsPost,
+	DetectedFieldValues, DetectedFieldValuesPost, Patterns, PatternsPost,
+	Push, Query, QueryPost, QueryRange, QueryRangePost, Labels, LabelsPost, LabelValues, LabelValuesPost,
 	Series, SeriesPost, IndexStats, IndexVolume, IndexVolumeRng, Tail, BuildInfo, OTLPLogs,
 }
 

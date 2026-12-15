@@ -3,6 +3,71 @@
 All notable changes to Parkana are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.3.0 - 2026-12-15
+
+### Grafana
+
+- New Grafana app plugin, Parkana (`parkana-apm-app`). Services ranks services
+  by errors and change, Logs reads and filters lines across services,
+  Investigate shows the lines around an event in every service of a trace,
+  Alerts lists firing rules with their matching logs, and Saved queries reopens
+  searches stored as dashboards. It uses Grafana's time and refresh pickers and
+  a Loki data source pointed at Parkana. See `docs/grafana-app.md`.
+- Make fields from log text: select a value in Logs, name it, and the app
+  writes the LogQL. Duration and size fields read their unit (`412 ms` and
+  `1.2 s` are the same field), a collapsed Samples box tests the pattern on
+  lines you collect, and the field can become an alert or a saved query.
+- The app can sit at the top level of Grafana's menu with
+  `[navigation.app_sections]`. `docs/grafana-install.md` installs both unsigned
+  plugins into an existing Grafana; `make plugin-dist`, CI and releases build
+  both zips.
+- Grafana Logs Drilldown works with Parkana: `detected_labels`,
+  `detected_fields`, field values and `drilldown-limits` exist, volume splits
+  by `detected_level`, and Patterns is reported as disabled. See
+  `docs/grafana-drilldown.md`.
+- Explore's **Show context** finds the row's stream: label names, values and
+  series read the label sets of every file overlapping the window, as Loki
+  reads chunks, so a one-millisecond window is no longer empty. Empty answers
+  return `"data": []`, and label values accept POST.
+
+### LogQL
+
+- `detected_level` is derived at query time when a query names it, from a
+  `level` label or metadata, then from the line. Grouping by it on 2.4 million
+  lines takes 1.03x the time of grouping by `level`. Queries that do not name
+  it are unchanged.
+- Query statistics count the bytes each scan reads, so Grafana shows processed
+  bytes instead of 0 B.
+
+### Performance
+
+- A log query with a limit stops reading once the limit is full: it reads the
+  range in time slices from the end it starts at. On 2.4 million lines in 12
+  streams over one hour, the newest 200 lines take 40 ms instead of 1.2 s.
+  This holds when every stage of the query is pushed down, see
+  `docs/query/best-practices.md`.
+- `service_name=~"a|b|c"` reads only the named streams when the regexp stands
+  for at most 64 fixed names. `!=`, and such a regexp with `=~` or `!~`, skip
+  files by the label summaries of promoted labels, as `=` already did.
+- With S3 storage a query downloads the files it needs up to eight at a time,
+  instead of one after another. SQL queries (`/api/v1/sql`) still download them
+  one by one.
+- An exact label filter before any parser (`{...} | trace_id="abc"`) runs in
+  DuckDB, for log queries and for `count_over_time`, `rate`, `bytes_over_time`
+  and `bytes_rate`. Finding one trace in 2.4 million lines takes 0.13 s instead
+  of 7 s.
+- `sum by (...)` over those functions groups by the structured metadata it names
+  instead of all of it. With a unique `trace_id` on each of 2.4 million lines,
+  counting an hour by service and level takes 1.1 s instead of 8.4 s.
+
+### Fixed
+
+- `/loki/api/v1/series` with several `match[]` selectors of one stream no longer
+  misses series: files were skipped by the label values of the first selector
+  alone.
+- A shutdown that reaches its deadline always releases pushes still waiting for
+  their WAL sync. Some of them could wait forever.
+
 ## 1.2.2 - 2026-12-11
 
 ### Performance

@@ -259,7 +259,7 @@ func TestVectorAggregations(t *testing.T) {
 		},
 		{
 			name: "a missing grouped label stays absent",
-			q:    `sum by (level, detected_level) (count_over_time({app="api"}[1m]))`,
+			q:    `sum by (level, absent_label) (count_over_time({app="api"}[1m]))`,
 			want: map[string][]plan.Point{
 				lab("level", "info").String():  {{T: at, V: 3}},
 				lab("level", "error").String(): {{T: at, V: 1}},
@@ -927,7 +927,11 @@ func evalVectorSelectReference(t *testing.T, e *Engine, src plan.Source, a *Vect
 	if err != nil {
 		t.Fatalf("metricEvalTimes: %v", err)
 	}
-	series, err := e.evalRangeSeries(t.Context(), src, child, p, rangeOptions{aggregate: false, child: true})
+	ctx := t.Context()
+	if a.Grouping != nil && groupNeedsLevel(ctx, a.Grouping.Names) {
+		ctx = context.WithValue(ctx, levelGroupKey{}, true)
+	}
+	series, err := e.evalRangeSeries(ctx, src, child, p, rangeOptions{aggregate: false, child: true})
 	if err != nil {
 		t.Fatalf("evalRangeSeries(select): %v", err)
 	}
@@ -951,7 +955,7 @@ func TestVectorGrafanaHistogram(t *testing.T) {
 	//   sum by (level, detected_level) (count_over_time({service_name="api"} | drop __error__[1m]))
 	// with a 1m step. It must use exactly one Aggregate call (the drop/keep
 	// projection keeps the fast path), group metadata-origin detected_level,
-	// keep a missing detected_level absent, and agree with the Select path.
+	// infer a missing detected_level, and agree with the Select path.
 	rows := []plan.Row{
 		metricRowAt(rangeBase.Add(10*time.Second), "a", map[string]string{"service_name": "api", "level": "info"},
 			map[string]string{"trace_id": "1", "detected_level": "error"}),
@@ -974,7 +978,7 @@ func TestVectorGrafanaHistogram(t *testing.T) {
 	// in the 03:05 window.
 	want := map[string][]plan.Point{
 		lab("level", "info", "detected_level", "error").String(): {{T: rangeBase.Add(time.Minute), V: 1}},
-		lab("level", "info").String():                            {{T: rangeBase.Add(time.Minute), V: 1}},
+		lab("level", "info", "detected_level", "info").String():  {{T: rangeBase.Add(time.Minute), V: 1}},
 		lab("level", "warn", "detected_level", "info").String():  {{T: rangeBase.Add(time.Minute), V: 1}},
 	}
 	assertResult(t, res, want)
@@ -985,4 +989,25 @@ func TestVectorGrafanaHistogram(t *testing.T) {
 		t.Fatalf("reference calls = %d select / %d aggregate, want one Select", refSrc.selectCalls, refSrc.aggregateCalls)
 	}
 	assertSameResult(t, res, ref)
+
+	t.Run("level only", func(t *testing.T) {
+		// Group the same rows without requesting detected_level. Neither
+		// stored nor virtual levels may split the two info rows.
+		q := `sum by (level) (count_over_time({service_name="api"} | drop __error__[1m]))`
+		p := rangeParams(q, rangeBase, rangeBase.Add(time.Minute), time.Minute)
+		want := map[string][]plan.Point{
+			lab("level", "info").String(): {{T: rangeBase.Add(time.Minute), V: 2}},
+			lab("level", "warn").String(): {{T: rangeBase.Add(time.Minute), V: 1}},
+		}
+		fast := newMetricSource(rows...)
+		assertResult(t, mustQuery(t, e, fast, p), want)
+		if fast.aggregateCalls != 1 || fast.selectCalls != 0 {
+			t.Fatalf("calls = %d aggregate / %d select, want one Aggregate", fast.aggregateCalls, fast.selectCalls)
+		}
+		slow := newMetricSource(rows...)
+		assertResult(t, evalVectorSelectReference(t, e, slow, parseVectorAgg(t, q), p), want)
+		if slow.selectCalls != 1 || slow.aggregateCalls != 0 {
+			t.Fatalf("calls = %d select / %d aggregate, want one Select", slow.selectCalls, slow.aggregateCalls)
+		}
+	})
 }

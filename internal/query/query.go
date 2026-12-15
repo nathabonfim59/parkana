@@ -24,6 +24,15 @@ import (
 // package free of mutable global state.
 func allReadPatterns() []string {
 	return []string{
+		lokiapi.DrilldownLimits,
+		lokiapi.DetectedLabels,
+		lokiapi.DetectedLabelsPost,
+		lokiapi.DetectedFields,
+		lokiapi.DetectedFieldsPost,
+		lokiapi.DetectedFieldValues,
+		lokiapi.DetectedFieldValuesPost,
+		lokiapi.Patterns,
+		lokiapi.PatternsPost,
 		lokiapi.Query,
 		lokiapi.QueryPost,
 		lokiapi.QueryRange,
@@ -31,6 +40,7 @@ func allReadPatterns() []string {
 		lokiapi.Labels,
 		lokiapi.LabelsPost,
 		lokiapi.LabelValues,
+		lokiapi.LabelValuesPost,
 		lokiapi.Series,
 		lokiapi.SeriesPost,
 		lokiapi.IndexStats,
@@ -54,10 +64,12 @@ type service struct {
 	src      *source
 	// logSrc is what the LogQL engine reads: src, or Options.WrapSource(src).
 	// It is set before any route is registered.
-	logSrc  plan.Source
-	engine  plan.Engine
-	log     *slog.Logger
-	timeout time.Duration
+	logSrc                plan.Source
+	engine                plan.Engine
+	log                   *slog.Logger
+	timeout               time.Duration
+	maxEntries, maxSeries int
+	discoverySlots        chan struct{}
 
 	// base is canceled at shutdown so in-flight reads stop even though the
 	// HTTP server's request contexts are detached from the run context.
@@ -196,6 +208,10 @@ func newService(ctx context.Context, deps app.Deps, engine plan.Engine, opts ...
 		metrics.unregister()
 		return nil, errors.Join(fmt.Errorf("query: init: %w", err), db.Close(), closeCache(cache), sidecars.Close())
 	}
+	parallel := maxParallelFetches
+	if cache.local != nil {
+		parallel = 0 // nothing to download
+	}
 	base, cancel := context.WithCancel(context.Background())
 	s := &service{
 		db:       db,
@@ -206,13 +222,16 @@ func newService(ctx context.Context, deps app.Deps, engine plan.Engine, opts ...
 		src: newSourceWithOptions(db, deps.Catalog, cache, deps.Config.StreamLabels, sourceOptions{
 			sidecars: sidecars,
 			metrics:  metrics,
+			parallel: parallel,
 			logger:   deps.Logger,
 		}),
-		engine:  engine,
-		log:     deps.Logger,
-		timeout: deps.Config.Querier.Timeout,
-		base:    base,
-		cancel:  cancel,
+		engine:     engine,
+		log:        deps.Logger,
+		timeout:    deps.Config.Querier.Timeout,
+		maxEntries: deps.Config.LogQL.MaxEntries, maxSeries: deps.Config.LogQL.MaxSeries,
+		discoverySlots: make(chan struct{}, 2),
+		base:           base,
+		cancel:         cancel,
 	}
 	s.shutdownOnce = sync.OnceValue(s.close)
 	s.logSrc = s.src
@@ -358,6 +377,15 @@ func (s *service) register(r lokiapi.Registrar) error {
 		{lokiapi.QueryPost, http.HandlerFunc(s.handleQuery)},
 		{lokiapi.QueryRange, http.HandlerFunc(s.handleQueryRange)},
 		{lokiapi.QueryRangePost, http.HandlerFunc(s.handleQueryRange)},
+		{lokiapi.DrilldownLimits, http.HandlerFunc(s.drilldownLimits)},
+		{lokiapi.DetectedLabels, http.HandlerFunc(s.discover)},
+		{lokiapi.DetectedLabelsPost, http.HandlerFunc(s.discover)},
+		{lokiapi.DetectedFields, http.HandlerFunc(s.discover)},
+		{lokiapi.DetectedFieldsPost, http.HandlerFunc(s.discover)},
+		{lokiapi.DetectedFieldValues, http.HandlerFunc(s.discover)},
+		{lokiapi.DetectedFieldValuesPost, http.HandlerFunc(s.discover)},
+		{lokiapi.Patterns, http.HandlerFunc(disabledPatterns)},
+		{lokiapi.PatternsPost, http.HandlerFunc(disabledPatterns)},
 		{sqlAPIPattern, s.sql},
 	}
 	for _, rt := range routes {

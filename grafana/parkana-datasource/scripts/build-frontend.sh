@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the Parkana SQL datasource frontend inside a pinned Node container.
+# Build the Parkana SQL datasource or APM app (--app) in a pinned Node container.
 #
 # The build never depends on a host Node installation: everything runs in the
 # image below, pinned by exact tag and manifest digest.
@@ -15,8 +15,12 @@ set -eu
 # node:24.15.0-bookworm, linux manifest-list digest as of 2026-11-05.
 NODE_IMAGE='node:24.15.0-bookworm@sha256:f22d6a1f082c02f292e86929b5b0442ac2e5eaf438a5dea9b1566601c3e05940'
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-plugin_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+plugin_dir=$(CDPATH='' cd -- "$script_dir/.." && pwd)
+if [ "${1-}" = --app ]; then
+  plugin_dir=$(CDPATH='' cd -- "$plugin_dir/../parkana-app" && pwd)
+  shift
+fi
 
 container_cmd='npm ci --ignore-scripts'
 if [ "${1-}" = '--check' ]; then

@@ -5,11 +5,28 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/nathabonfim59/parkana/internal/lokiapi"
 	"github.com/nathabonfim59/parkana/internal/plan"
 )
+
+// processedLines belongs to one HTTP query. Count logical bytes at the
+// catalog source boundary after deduplication, before read pipelines and
+// LogQL stages. Each successful scan contributes, including repeated reads.
+type processedLines struct {
+	bytes, lines atomic.Int64
+}
+
+type processedLinesKey struct{}
+
+func (p *processedLines) add(lines, bytes int64) {
+	if p != nil {
+		p.lines.Add(lines)
+		p.bytes.Add(bytes)
+	}
+}
 
 // handleQuery serves GET and POST /loki/api/v1/query.
 func (s *service) handleQuery(w http.ResponseWriter, r *http.Request) {
@@ -23,7 +40,7 @@ func (s *service) handleQueryRange(w http.ResponseWriter, r *http.Request) {
 
 // serveQuery parses one request into plan.Params, runs it through the engine
 // over the catalog-backed source and encodes the result. The response reports
-// only what was measured: execution wall time, entries returned and the raw
+// only what was measured: execution wall time, source totals, entries returned and the raw
 // request encoding flags.
 func (s *service) serveQuery(w http.ResponseWriter, r *http.Request, kind queryKind) {
 	p, err := parseQueryParams(r, kind, time.Now())
@@ -32,7 +49,9 @@ func (s *service) serveQuery(w http.ResponseWriter, r *http.Request, kind queryK
 		return
 	}
 	start := time.Now()
-	res, err := s.engine.Query(r.Context(), s.logSrc, p)
+	processed := new(processedLines)
+	ctx := context.WithValue(r.Context(), processedLinesKey{}, processed)
+	res, err := s.engine.Query(ctx, s.logSrc, p)
 	if err != nil {
 		s.writeQueryError(w, err)
 		return
@@ -42,6 +61,8 @@ func (s *service) serveQuery(w http.ResponseWriter, r *http.Request, kind queryK
 		Direction:     p.Direction,
 		Stats: lokiapi.Stats{
 			ExecTime:             time.Since(start),
+			TotalBytesProcessed:  processed.bytes.Load(),
+			TotalLinesProcessed:  processed.lines.Load(),
 			TotalEntriesReturned: resultEntries(res),
 		},
 	})

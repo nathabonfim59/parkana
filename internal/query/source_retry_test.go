@@ -334,7 +334,7 @@ func TestSourceMissingFileDuckDBError(t *testing.T) {
 	}
 
 	sel := retrySelection()
-	_, err := env.src.attemptRows(t.Context(), sel, func(groups []fileGroup) selectQuery {
+	_, err := env.src.attemptRows(t.Context(), sel, [][]plan.Matcher{sel.Matchers}, func(groups []fileGroup) selectQuery {
 		return selectSQL(sel, groups)
 	})
 	if err == nil {
