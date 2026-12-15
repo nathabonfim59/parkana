@@ -125,7 +125,7 @@ func TestMetaRegister(t *testing.T) {
 	var parsed []string
 	_, reg := metaTestServer(t, newMetaHTTP(&fakeMetaReader{}, &parsed))
 	for _, pattern := range []string{
-		lokiapi.Labels, lokiapi.LabelsPost, lokiapi.LabelValues,
+		lokiapi.Labels, lokiapi.LabelsPost, lokiapi.LabelValues, lokiapi.LabelValuesPost,
 		lokiapi.Series, lokiapi.SeriesPost, lokiapi.IndexStats,
 		lokiapi.IndexVolume, lokiapi.IndexVolumeRng,
 	} {
@@ -177,11 +177,11 @@ func TestMetaLabels(t *testing.T) {
 		}
 	})
 
-	t.Run("empty result omits the data field", func(t *testing.T) {
+	t.Run("empty result includes an array", func(t *testing.T) {
 		var parsed []string
 		srv, _ := metaTestServer(t, newMetaHTTP(&fakeMetaReader{}, &parsed))
 		resp := metaDo(t, srv, http.MethodGet, "/loki/api/v1/labels", "", "", nil)
-		mustEqual(t, "body", metaBody(t, resp), `{"status":"success"}`)
+		mustEqual(t, "body", metaBody(t, resp), `{"status":"success","data":[]}`)
 	})
 
 	t.Run("inverted range is accepted and read", func(t *testing.T) {
@@ -282,19 +282,23 @@ func TestMetaLabelValues(t *testing.T) {
 		}
 	})
 
-	t.Run("empty values omit data", func(t *testing.T) {
+	t.Run("empty values include an array", func(t *testing.T) {
 		var parsed []string
 		srv, _ := metaTestServer(t, newMetaHTTP(&fakeMetaReader{}, &parsed))
 		resp := metaDo(t, srv, http.MethodGet, "/loki/api/v1/label/missing/values", "", "", nil)
-		mustEqual(t, "body", metaBody(t, resp), `{"status":"success"}`)
+		mustEqual(t, "body", metaBody(t, resp), `{"status":"success","data":[]}`)
 	})
 
-	t.Run("POST is not routed for label values", func(t *testing.T) {
+	t.Run("POST accepts form bounds", func(t *testing.T) {
 		var parsed []string
-		srv, _ := metaTestServer(t, newMetaHTTP(&fakeMetaReader{}, &parsed))
-		resp := metaDo(t, srv, http.MethodPost, "/loki/api/v1/label/app/values", "", "x=1", nil)
-		mustEqual(t, "status", resp.StatusCode, http.StatusMethodNotAllowed)
-		metaBody(t, resp)
+		fr := &fakeMetaReader{values: []string{"api"}}
+		srv, _ := metaTestServer(t, newMetaHTTP(fr, &parsed))
+		resp := metaDo(t, srv, http.MethodPost, "/loki/api/v1/label/app/values", "", "start=1793790000", nil)
+		mustEqual(t, "status", resp.StatusCode, http.StatusOK)
+		mustEqual(t, "body", metaBody(t, resp), `{"status":"success","data":["api"]}`)
+		if len(fr.gotValues) != 1 || !fr.gotValues[0].q.Start.Equal(unix(1793790000, 0)) {
+			t.Fatalf("form bounds lost: %v", fr.gotValues)
+		}
 	})
 }
 

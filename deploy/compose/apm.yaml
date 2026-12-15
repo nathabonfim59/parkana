@@ -1,0 +1,53 @@
+# Standalone local stack. Build grafana/parkana-app/dist first, then run
+# docker compose -f deploy/compose/apm.yaml up --build
+# Open http://127.0.0.1:33540/a/parkana-apm-app/services after the first upload.
+name: parkana-apm
+services:
+  parkana:
+    build:
+      context: ../..
+      target: runtime
+    command:
+      - -data.dir=/data
+      - -ingest.flush-interval=2s
+      - -ingest.upload-interval=2s
+      - -ingest.upload-max-age=5s
+    volumes:
+      - logs:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3100/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  samples:
+    # Node 24.15.0 bookworm. Podman accepts a digest without a tag.
+    image: docker.io/library/node@sha256:f22d6a1f082c02f292e86929b5b0442ac2e5eaf438a5dea9b1566601c3e05940
+    volumes:
+      - ./grafana-apm/samples.mjs:/samples.mjs:ro
+    command: ["node", "/samples.mjs", "http://parkana:3100"]
+    depends_on:
+      parkana:
+        condition: service_healthy
+
+  grafana:
+    # Grafana OSS 13.3.0
+    image: docker.io/grafana/grafana@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
+    environment:
+      GF_NAVIGATION_APP_SECTIONS_PARKANA-APM-APP: "root -3300"
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: parkana-apm-app
+      GF_PLUGINS_PREINSTALL_SYNC: loki@13.2.5@https://grafana.com/api/plugins/loki/versions/13.2.5/download
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ../../grafana/parkana-app/dist:/var/lib/grafana/plugins/parkana-apm-app:ro
+      - ./grafana-apm/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_HTTP_PORT:-33540}:3000"
+    depends_on:
+      parkana:
+        condition: service_healthy
+
+volumes:
+  logs:

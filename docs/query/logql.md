@@ -188,8 +188,8 @@ sum by (level, detected_level) (count_over_time({service_name="corpus", format="
 
 Grouping semantics to match Loki:
 
-- A missing `detected_level` must group as an **absent** label. The output
-  series has `level` only; it must not gain `detected_level=""`.
+- Parkana 1.3.0 derives `detected_level` at query time for these
+  histograms. An explicit empty level key leaves the derived label absent.
 - `drop __error__` removes the `__error__` label **and clears the pipeline's
   internal error state** (`LabelsBuilder.ResetError`), but its `Process`
   always keeps the line: `return line, true`. So the row is retained and a
@@ -217,7 +217,112 @@ with correct values apart from a known retry overcount, and the millisecond
 rounding and step alignment divergences are fixed in A9 with a live re-run
 pending.
 
+## Logs Drilldown discovery
+
+Parkana 1.3.0 supports [Grafana Explore and Logs Drilldown](../grafana-drilldown.md)
+on existing files. It derives levels at query time and samples recent logs
+for field suggestions. No data rewrite is needed.
+
+### How Parkana detects a level
+
+Use a pipeline filter to select errors, or group a metric by the detected
+level to count entries in each category.
+
+```logql
+{service_name="payments"} | detected_level="error"
+sum by (detected_level) (count_over_time({service_name="payments"}[1m]))
+```
+
+Parkana derives `detected_level` as structured metadata when field discovery,
+a pipeline stage or a grouping asks for it. Read pipelines run first. LogQL
+filters, parsers and formatting stages see the derived value. A selector in
+braces still matches only stored stream labels. A plain log query gains no
+extra key, and `sum by (level)` groups only by `level`.
+
+Parkana uses the first applicable source in this order.
+
+1. Keep an indexed `detected_level` unchanged. Otherwise normalize an existing
+   `detected_level` in structured metadata.
+2. Check stream labels, then structured metadata. In each set, try `level`,
+   `LEVEL`, `Level`, `log.level`, `severity`, `SEVERITY`, `Severity`,
+   `SeverityText`, `lvl`, `LVL`, `Lvl`, `severity_text`, `Severity_Text` and
+   `SEVERITY_TEXT`. The first present key wins, even if empty. An empty
+   value at this step leaves the derived field absent.
+3. Read a nonempty OTLP `severity_number` from structured metadata. Values
+   1 through 24 map in groups of four to `trace`, `debug`, `info`, `warn`,
+   `error` and `fatal`. Zero and values above 24 yield `unknown`. As in
+   Loki 3.7.9, a negative integer yields `trace` and a parse failure yields
+   `info`.
+4. Look for a recognized level in a JSON string field at the top level
+   or one object deeper, or in a logfmt field. If that fails, use the first
+   standalone level word in the line. For example, `debug: retry` matches
+   and `misc:error` does not. The fallback is `unknown`.
+
+Normalization ignores case. It maps `trc`, `dbg`, `inf`, `information`,
+`wrn`, `warning` and `err` to the corresponding full lowercase levels.
+It also recognizes `critical`. An unrecognized explicit label or metadata
+value keeps its spelling.
+
+For a histogram over stored keys, DuckDB groups the raw values and Parkana
+normalizes each group. Only groups without a level key or severity need a
+second scan for line inference. The sampling limits below apply to discovery,
+so the histogram still counts all matches.
+
+### Labels and fields
+
+`detected_labels` estimates distinct values per stream label in recent
+[overlapping files](#label-names-label-values-and-series). It accepts an
+optional selector. Parkana skips labels whose values are all numbers or
+UUIDs, except flags containing only `0` or `1` and the labels `cluster`,
+`namespace`, `instance` and `pod`.
+
+`detected_fields` and `detected_field/{name}/values` require a log query.
+They sample matching entries newest first, after read pipelines and the
+requested LogQL stages. Parkana collects structured metadata and parsed
+fields, tries each output line as a JSON object and falls back to logfmt.
+It leaves out internal parser errors. A parsed key that collides with a
+stream label gains the suffix `_extracted`.
+
+Each field reports its name, type and distinct value count in the sample.
+`parsers` is `null` for metadata alone. It can list both `json` and
+`logfmt` when lines use different formats. A nested JSON key such as
+`user.id` becomes `user_id` with `jsonPath` equal to `["user","id"]`.
+Parkana tests each observed value for integer, float, boolean, duration,
+byte size and finally string, in that order. For mixed types, the last
+value examined determines the reported type. Value suggestions combine
+metadata and parsed values, remove duplicates and format parsed byte sizes
+in compact decimal units.
+
+### Discovery limits
+
+| Setting | Effect |
+|---|---|
+| `line_limit` | Sample the latest 100 matching entries by default. The maximum is the smaller of 5,000 and `-logql.max-entries`. |
+| `limit` | Return up to 1,000 fields or values by default. Set a positive smaller number to reduce the result. `field_limit` is an alias when `limit` is empty. |
+| `step` | Field requests require at least 1 ms and at most 11,000 whole intervals across the range. |
+| Files | Each request considers up to 128 files or 512 MiB of stored objects, newest first. A single larger first file can use up to 2 GiB. |
+| Sample size | Field discovery retains up to 16 MiB of lines, labels and metadata and counts up to 100,000 distinct field and value pairs. |
+| Concurrency and time | Each querier runs two discovery requests at a time. The ten-second deadline includes waiting for a slot. A shorter `-querier.timeout` takes precedence. |
+
+`detected_labels` returns at most 1,000 names. A sample can miss a rare field
+or value. Narrow the range around a matching line. If the first file or
+entry cannot fit the budget, the request returns HTTP 400.
+
+A field chart runs a separate metric query. The default
+[`-logql.max-series` limit](#metric-series-limits) is 500 series per
+query. A field such as `trace_id` can appear in the sample while its chart
+exceeds that limit. Drilldown may hide the chart. Filter by service or
+level, shorten the time range, or group by a field with fewer values.
+
 ## Label names, label values and series
+
+In Parkana 1.3.0, all three endpoints accept GET and form POST and
+return `"data":[]` when no streams match. Parkana looks up labels in Parquet
+files that overlap the requested time range. It expands ranges shorter than
+a minute around their midpoint and includes both endpoint milliseconds.
+This lets Grafana find a stream even when a row timestamp loses microseconds
+in Explore. A label can appear even if its last line falls outside the range.
+Log queries, index statistics and volume still evaluate individual rows.
 
 Plugin source:
 [`src/LanguageProvider.ts#L156-L199`](https://github.com/grafana/grafana-loki-datasource/blob/v13.2.5/src/LanguageProvider.ts#L156-L199),
@@ -333,6 +438,13 @@ before `query_range` can see it. Parkana roles share nothing in process; the
 querier never reads the ingester's WAL or memtable directly.
 
 ## Stats and volume
+
+For `query` and `query_range`, Parkana 1.3.0 counts lines and
+logical line bytes in `data.stats.summary`. Each storage scan contributes
+the deduplicated rows it delivers after pushed filters and limits. Read
+pipelines and LogQL can discard or rewrite those lines. A second scan for
+line inference counts its reads again. The totals exclude labels, metadata
+and Parquet overhead and do not measure network or disk traffic.
 
 Parkana uses Loki 3.7.9 response shapes for the index endpoints. Volume responses use vector or matrix results, include `data.stats`, and encode sample timestamps as numeric Unix seconds.
 
@@ -509,9 +621,10 @@ both servers, so it covers only cases that are invalid on both sides.
 | Endpoint | Status | Owner |
 |---|---|---|
 | `GET /loki/api/v1/query` (metrics only), `/query_range` (logs and metrics) | Logs live-verified; metrics engine-tested, exercised live on `a89e876` with divergences since fixed and a re-run pending | A4-A9, part B |
-| `GET /loki/api/v1/labels` (scoped and unscoped) | Live-verified | part B |
-| `GET /loki/api/v1/label/{name}/values` | Live-verified | part B |
-| `GET /loki/api/v1/series` with repeated `match[]` | Live-verified | part B |
+| GET and POST `/loki/api/v1/labels`, `/loki/api/v1/label/{name}/values` and `/loki/api/v1/series` | GET verified in Grafana. Tests cover form POST, empty arrays and point windows. | part B and 1.3.0 context changes |
+| GET `/loki/api/v1/drilldown-limits` | Verified in Logs Drilldown 3.4.0 | 1.3.0 |
+| GET and POST `/loki/api/v1/detected_labels`, `/loki/api/v1/detected_fields` and `/loki/api/v1/detected_field/{name}/values` | [Sampled discovery](#logs-drilldown-discovery) verified in Grafana. Tests cover both methods. | 1.3.0 |
+| GET and POST `/loki/api/v1/patterns` | Disabled. The querier returns 404 and Drilldown hides the tab. | 1.3.0 |
 | `GET /loki/api/v1/tail` (WebSocket) | Implemented; source/unit/real-ingester integration tested and live-verified on Grafana Live sockets; no historical backfill | A11 |
 | `GET /loki/api/v1/index/stats` | Implementation- and comparator-tested, live endpoint parity pending; semantic policy in [Stats and volume](#stats-and-volume) | part B |
 | `GET /loki/api/v1/index/volume` and `/loki/api/v1/index/volume_range` | Implementation- and comparator-tested, live endpoint parity pending; semantic policy in [Stats and volume](#stats-and-volume) | part B |

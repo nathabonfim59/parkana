@@ -19,9 +19,11 @@ import (
 	"fmt"
 	"iter"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nathabonfim59/parkana/internal/logs"
 	"github.com/nathabonfim59/parkana/internal/tenant"
@@ -216,6 +218,32 @@ func (f LineFilter) Matches(line string) bool {
 // String renders op "value" as in a LogQL query.
 func (f LineFilter) String() string { return f.Type.String() + " " + strconv.Quote(f.Value) }
 
+// EntryEqual matches one effective entry label or structured metadata value by
+// exact byte equality.
+//
+// For a row, the effective value of Name is the stream label value if
+// Row.Labels contains Name (including when that value is ""), else the
+// structured metadata value if Row.Meta contains Name, else "". Name must be
+// non-empty valid UTF-8 and Value must be valid UTF-8.
+type EntryEqual struct {
+	Name  string
+	Value string
+}
+
+// Matches reports whether r's effective value for e.Name equals e.Value.
+func (e EntryEqual) Matches(r Row) bool {
+	if v, ok := r.Labels.Get(e.Name); ok {
+		return v == e.Value
+	}
+	if v, ok := r.Meta.Get(e.Name); ok {
+		return v == e.Value
+	}
+	return e.Value == ""
+}
+
+// String renders name="value" as in a LogQL label filter.
+func (e EntryEqual) String() string { return e.Name + "=" + strconv.Quote(e.Value) }
+
 // Direction orders rows by timestamp.
 type Direction int
 
@@ -241,6 +269,9 @@ type Selection struct {
 	Matchers []Matcher
 	// LineFilters apply to the line, in any order (they commute).
 	LineFilters []LineFilter
+	// EntryEqual matches effective entry labels (stream label if present,
+	// including "", else structured metadata, else ""). All pairs are ANDed.
+	EntryEqual []EntryEqual
 	// From is inclusive, Through exclusive: From <= TS < Through. Both are
 	// required. Timestamps are stored in µs; front ends that need Loki's
 	// left-open windows (t-range, t] shift by a microsecond themselves.
@@ -272,6 +303,16 @@ func (s Selection) Validate() error {
 			errs = append(errs, fmt.Errorf("line filter %s not built with NewLineFilter", f))
 		}
 	}
+	for _, eq := range s.EntryEqual {
+		if eq.Name == "" {
+			errs = append(errs, errors.New("entry equal with empty name"))
+		} else if !utf8.ValidString(eq.Name) {
+			errs = append(errs, errors.New("entry equal name must be valid UTF-8"))
+		}
+		if !utf8.ValidString(eq.Value) {
+			errs = append(errs, errors.New("entry equal value must be valid UTF-8"))
+		}
+	}
 	if s.From.IsZero() || s.Through.IsZero() {
 		errs = append(errs, errors.New("from and through are required"))
 	}
@@ -285,7 +326,7 @@ func (s Selection) Validate() error {
 }
 
 // Matches reports whether a row of tenant t passes the selection's tenant,
-// matchers, line filters and time range.
+// matchers, line filters, entry equalities and time range.
 func (s Selection) Matches(t tenant.ID, r Row) bool {
 	if t != s.Tenant || r.TS.Before(s.From) || !r.TS.Before(s.Through) {
 		return false
@@ -297,6 +338,11 @@ func (s Selection) Matches(t tenant.ID, r Row) bool {
 	}
 	for _, f := range s.LineFilters {
 		if !f.Matches(r.Line) {
+			return false
+		}
+	}
+	for _, eq := range s.EntryEqual {
+		if !eq.Matches(r) {
 			return false
 		}
 	}
@@ -330,6 +376,15 @@ type BucketAgg struct {
 	// end sets this when the metadata can reach the result. Default false:
 	// buckets group by stream labels only and Bucket.Meta is nil.
 	IncludeMeta bool
+	// MetaKeys, when non-empty, narrows metadata grouping and Bucket.Meta to
+	// the named structured metadata keys. Each row's metadata is projected to
+	// entries whose name appears in MetaKeys (sorted; empty when none match)
+	// before grouping, while stored-row deduplication still uses the complete
+	// metadata. Buckets also split on Bucket.HasOmittedMeta (whether a row
+	// carried any metadata key outside MetaKeys). Requires IncludeMeta to be
+	// true and every key to be valid UTF-8; when IncludeMeta is true and
+	// MetaKeys is empty, all metadata is included.
+	MetaKeys []string
 }
 
 // Validate checks the bucket parameters.
@@ -337,7 +392,36 @@ func (b BucketAgg) Validate() error {
 	if b.Width <= 0 || b.Width%time.Microsecond != 0 {
 		return fmt.Errorf("plan: bucket width %s must be a positive whole number of µs", b.Width)
 	}
+	if !b.IncludeMeta && len(b.MetaKeys) > 0 {
+		return errors.New("plan: bucket MetaKeys requires IncludeMeta")
+	}
+	for _, k := range b.MetaKeys {
+		if !utf8.ValidString(k) {
+			return errors.New("plan: bucket MetaKeys must be valid UTF-8")
+		}
+	}
 	return nil
+}
+
+// ProjectMeta returns the subset of sorted structured metadata meta that b
+// groups by and reports whether any metadata entry was omitted: (nil, false)
+// when IncludeMeta is false, (meta, false) when MetaKeys is empty, and
+// otherwise the entries of meta whose Name appears in MetaKeys together with
+// whether at least one entry of meta was excluded.
+func (b BucketAgg) ProjectMeta(meta logs.Labels) (logs.Labels, bool) {
+	if !b.IncludeMeta {
+		return nil, false
+	}
+	if len(b.MetaKeys) == 0 || len(meta) == 0 {
+		return meta, false
+	}
+	var out logs.Labels
+	for _, l := range meta {
+		if slices.Contains(b.MetaKeys, l.Name) {
+			out = append(out, l)
+		}
+	}
+	return out, len(out) < len(meta)
 }
 
 // Start returns the start of the bucket holding ts.
@@ -357,6 +441,10 @@ type Bucket struct {
 	// Meta is the rows' structured metadata when BucketAgg.IncludeMeta is
 	// set (sorted; empty for rows without metadata), else nil.
 	Meta logs.Labels
+	// HasOmittedMeta reports that the rows in this bucket carried at least one
+	// structured metadata entry excluded by BucketAgg.MetaKeys. Always false
+	// when BucketAgg.MetaKeys is empty.
+	HasOmittedMeta bool
 	// Count is the number of rows; Bytes the sum of len(Line) in bytes.
 	Count, Bytes int64
 }

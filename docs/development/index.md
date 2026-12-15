@@ -30,7 +30,7 @@ documentation site needs Node.js 24 and npm.
 | `make packaging-test` | runs the deb and rpm maintainer scripts in `packaging/scripts` in dpkg's and rpm's order for every install, upgrade and remove, against a stub `systemctl` (POSIX sh, no root) |
 | `make packages` | builds the deb and rpm packages from `bin/parkana` into `dist/` with a pinned nfpm (`go run`, not a module dependency); run `make build` first |
 | `make tarball` | packs `bin/parkana`, the README, changelog, license and configuration guide into `dist/parkana-<VERSION>-linux-amd64.tar.gz`, deterministically; run `make build` first |
-| `make plugin-dist` | builds the [Grafana SQL plugin](../grafana.md#building) zip `dist/parkana-sql-datasource-<version>.zip` and adds its line to `dist/SHA256SUMS` |
+| `make plugin-dist` | builds the [Grafana SQL plugin](../grafana.md#building) and [Parkana app](../grafana.md#parkana-app) zips in `dist/` and records both in `dist/SHA256SUMS` |
 | `make plugin-check` | the plugin backend's `go vet` and `go test` |
 | `make dist-sums` | rewrites `dist/SHA256SUMS` over every file in `dist/` |
 | `make docs` | `npm ci`, then `npm run docs:build` |
@@ -128,6 +128,7 @@ and prerequisites in its header.
 | `scripts/e2e-phase2.sh` | the Grafana and Loki comparison stack and the LogQL comparison corpus; see [`deploy/compose/phase2.md`](../../deploy/compose/phase2.md) |
 | `scripts/e2e-phase4-otlp.sh` | Parkana's OTLP converter against Loki's over the same records; see [OTLP comparison stack](otlp-comparison.md) |
 | `scripts/e2e-phase4-sql.sh` | the Grafana SQL datasource plugin against `POST /api/v1/sql` |
+| `scripts/e2e-apm.sh` | the [Parkana demo](../deploy.md#parkana-demo) as a Viewer and an Editor, including a saved query and an alert that fires and recovers. Requires agent-browser with Chromium, curl, OpenSSL and jq. |
 | `scripts/e2e-postgres.sh` | Parkana with a Postgres catalog; needs `PARKANA_TEST_POSTGRES_DSN` |
 | `scripts/bench-phase3.sh` | the Loki comparison benchmark; see [Benchmarks](../benchmarks.md) |
 

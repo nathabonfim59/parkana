@@ -141,8 +141,8 @@ docs-check:
 	$(GO) test $(DOC_TEST_PKGS)
 	npm run docs:build
 
-# Grafana SQL datasource plugin (grafana/parkana-datasource) as a release zip:
-# dist/parkana-sql-datasource-<version>.zip, top-level directory = plugin id,
+# Grafana SQL datasource and APM app as release zips:
+# dist/<plugin-id>-<version>.zip, top-level directory = plugin id,
 # with its line in dist/SHA256SUMS added or replaced. The frontend builds in
 # the plugin's pinned Node container (CONTAINER=podman works too;
 # PLUGIN_FRONTEND=host uses npm on the PATH), the backends with CGO_ENABLED=0
@@ -154,6 +154,7 @@ PLUGIN_PLATFORMS ?= linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/am
 .PHONY: plugin-dist plugin-check
 plugin-dist:
 	PLUGIN_PLATFORMS='$(PLUGIN_PLATFORMS)' GO='$(GO)' $(PLUGIN_DIR)/scripts/dist.sh '$(VERSION)' '$(DIST)'
+	$(PLUGIN_DIR)/scripts/dist.sh '$(VERSION)' '$(DIST)' --app
 
 # The plugin backend's go vet and go test (its own module).
 plugin-check:

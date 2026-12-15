@@ -25,9 +25,11 @@ Every row was checked against a local Parkana with two files in the
 |---|---|---|
 | `start` and `end` of the request | files whose time span does not overlap the range | none (never listed) |
 | `{service_name="checkout"}`: equality on the [`-stream.labels`](../configuration.md#streams-and-promoted-labels), in priority order | every other stream | none (never listed) |
+| `{service_name=~"checkout\|payments"}`: a regexp that stands for at most 64 fixed names | every stream not named | none |
 | `{job="api"}` while `service_name` comes first in `-stream.labels` | nothing: the stream is not decided | |
 | `{service_name="checkout", level="error"}`: `=` on a promoted label | files whose complete label summary lacks the value | `pruned_labels` |
-| `level=~"error"`, `level!="info"`, `level!~"..."` | nothing: only `=` uses the summaries | |
+| `level=~"error\|fatal"`, `level!="info"`, `level!~"debug\|trace"` on a promoted label, when a regexp stands for at most 64 fixed values | files whose complete label summary holds no accepted value | `pruned_labels` |
+| `limit` on a log query whose every stage is pushed down | files outside the part of the range that fills the limit | none |
 | `\|= "timeout"`: a needle of at least [`-index.ngram`](../configuration.md#search-sidecars) bytes (default 4) | files whose sidecar proves the needle absent | `pruned_index` |
 | `\|= "timeout" \|= "orders"` | files missing either needle: each `\|=` prunes on its own | `pruned_index` |
 | `\|= "tim"`: a needle shorter than the gram length | nothing | |
@@ -37,12 +39,12 @@ Every row was checked against a local Parkana with two files in the
 | `\|~ "(?i)timeout"` and other case-insensitive matches | nothing | |
 | `!= "timeout"`, `!~ "..."` | nothing | |
 | `\| json \|= "timeout"`: a line filter after a parser | the same files as `\|= "timeout"` | `pruned_index` |
-| `\| json \| level="error"`: a label filter on a parsed or stream label | nothing: label filters run in Go | |
+| `\| json \| level="error"`, `\| trace_id="abc"`: a label filter on a parsed, stream or metadata label | nothing: exact `=` before parsers runs in DuckDB, other label filters run in Go | |
 | `count_over_time({service_name="checkout"} \|= "timeout" [5m])` | the same files as the log query | `pruned_index` |
 | any query of a tenant that has a read pipeline | no line filter prunes, for every stream of that tenant | |
 | `POST /api/v1/sql` with any `WHERE` | nothing beyond `from` and `to` | not counted |
 
-Equality pruning by label summary needs two things in each file: the label is
+Pruning by label summary needs two things in each file: the label is
 a promoted column there ([`-ingest.promoted-labels`](../configuration.md#streams-and-promoted-labels),
 default `*=level`), and the catalog row has a complete summary
 (`LabelsComplete`, see [catalog](../catalog.md#what-the-catalog-stores)).
@@ -79,11 +81,15 @@ only that stream's files.
 - `{job="api"}` reads every stream with the default setting: a line with
   `job="api"` could also carry a `service_name`, which has priority and names
   another stream.
-- `=~` and `!=` on a stream label never decide the stream.
+- `{service_name=~"checkout|payments"}` reads only those two streams. This works
+  for a regexp that stands for at most 64 fixed names: literals, groups,
+  alternations and small character classes. `=~"check.*"`, `=~"(?i)checkout"`,
+  an alternative that is empty, `!=` and `!~` leave the stream open.
 
 Put `=` matchers on the stream labels first, then `=` matchers on promoted
-labels such as `level`. Regexp and negative matchers are applied by DuckDB to
-the rows of every file listed.
+labels such as `level`. `!=`, and a regexp that stands for at most 64 fixed
+values, also skip a file when its complete summary holds no value they accept.
+DuckDB applies every other matcher to the rows of all files listed.
 
 ## Filter lines with `|=` first
 
@@ -123,21 +129,29 @@ skips every file without `timeout` and matches the pattern only on the rest.
 ## Parsers, label filters and the limit
 
 Line filters before the first `line_format` are pushed to DuckDB and the
-sidecars, also when they come after `| json` or `| logfmt`. Everything else
-runs in Go over the rows DuckDB returns: parsers, label filters,
-`line_format`, `label_format`, `unwrap`, and line filters after
-`line_format`.
+sidecars, also when they come after `| json` or `| logfmt`. Exact string
+equality label filters (`| trace_id="abc"`) in the initial run before any
+parser, formatting, `drop`, `keep` or other label filter are also pushed to
+DuckDB; they do not prune files, and names starting with `__`, names ending in
+`_extracted`, invalid UTF-8 and filters joined with `or` stay in Go. Everything
+else runs in Go over the rows DuckDB returns: parsers, other label filters,
+`line_format`, `label_format`, `unwrap`, and line filters after `line_format`.
 
 - `{service_name="checkout"} | json | level="error"` reads every row of the
   stream in the range and parses each one in Go.
 - `{service_name="checkout"} |= "timeout" | json | db="orders"` skips the
   files without `timeout` and parses only the lines that contain it.
 
-The `limit` is pushed to DuckDB only when nothing after the selector and the
-pushed line filters can drop or change a row. With a parser, a label filter
-or a formatting stage, DuckDB returns every matching row in the range and Go
-applies the limit. The limit never reduces which files are read: DuckDB
-sorts the union of all candidate files before it returns the first row.
+The `limit` is pushed to DuckDB only when nothing after the selector, the
+pushed line filters and the pushed exact label equalities can drop or change a
+row. With a parser, another label filter or a formatting stage, DuckDB returns
+every matching row in the range and Go applies the limit.
+
+A pushed limit also ends the read early, unless the tenant has a read pipeline.
+Parkana reads the range in time slices from the end that `direction` starts at:
+one minute first, then longer ones, until the limit is full. The newest 200
+lines of a busy stream read about a minute of data whatever the range is. A
+query that matches little or nothing still reads the whole range.
 
 `direction=backward` (the default) returns the newest rows first and
 `forward` the oldest. Pick the one where your answer is, so that a small
@@ -152,8 +166,9 @@ The `step` decides how many points come back, not how much is read, but a
 range query with more than 11,000 points per series answers 400.
 
 `count_over_time`, `rate`, `bytes_over_time` and `bytes_rate` are counted in
-DuckDB when only line filters (and `drop` or `keep`) come before the range.
-With a parser or label filter every matching row goes to Go to be counted.
+DuckDB when only pushed line filters, pushed exact label equalities and `drop`
+or `keep` come before the range. With a parser or another label filter every
+matching row goes to Go to be counted.
 Aggregate with `sum by (...)` over few labels: more than `-logql.max-series`
 series (500) answers 400.
 

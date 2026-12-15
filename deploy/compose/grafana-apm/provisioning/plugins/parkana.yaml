@@ -1,0 +1,9 @@
+apiVersion: 1
+apps:
+  - type: parkana-apm-app
+    org_id: 1
+    disabled: false
+    jsonData:
+      datasourceUid: parkana
+      durationField: duration_ms
+      uploadDelay: 2

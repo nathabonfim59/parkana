@@ -1,8 +1,8 @@
 name: Release
 
 # Builds the release files for a v* tag and attaches them to a DRAFT GitHub
-# release: the parkana binary as a tarball, the deb and rpm, the Grafana SQL
-# datasource plugin zip and SHA256SUMS. The draft is created, or updated while
+# release: the parkana binary as a tarball, the deb and rpm, both Grafana
+# plugin zips and SHA256SUMS. The draft is created, or updated while
 # it is still a draft; a published release is never changed (the job fails).
 # Publishing stays a manual step. The parkana files are built with the same
 # digest-pinned container and make targets as a local release build
@@ -62,7 +62,7 @@ jobs:
           if-no-files-found: error
 
   plugin:
-    name: Grafana plugin
+    name: Grafana plugins
     runs-on: ubuntu-26.04
     steps:
       - name: Check the tag name
@@ -87,7 +87,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: plugin
-          path: dist/parkana-sql-datasource-*.zip
+          path: |
+            dist/parkana-sql-datasource-*.zip
+            dist/parkana-apm-app-*.zip
           if-no-files-found: error
 
   release:

@@ -69,8 +69,15 @@ bin/lokicompare \
   -end 2026-11-04T01:00:00Z
 ```
 
-The CLI still exits 2 while any entry fails: the `c41c277` run exited 2 with
-14 equal and 4 expected unsupported-metric failures.
+The CLI exits 1 for a semantic difference and 2 for a failed request or
+invalid invocation. The historical `c41c277` run exited 2 with 14 equal
+results and four unsupported metric queries.
+
+Parkana 1.3.0 derives `detected_level` on demand. The
+comparison stack disables Loki level discovery. Expect the three
+`grafana-histogram-*` queries to report different labels with that
+configuration. Use a separate Loki instance with discovery enabled before
+ingesting the fixtures to compare the level breakdown.
 
 The checked-in corpus now covers the feature families of the
 [feature matrix](../query/logql.md#feature-matrix) with 112
@@ -164,7 +171,7 @@ The original 18 representative entries, preserved inside the full corpus:
 | `logs-corpus-logfmt-line-filter` | range | Logfmt rows with a substring filter. |
 | `logs-corpus-plain-regexp` | range | Plain rows with an unanchored RE2 line filter. |
 | `count-instant-by-level` | instant | Instant `sum by (level)` `count_over_time`. |
-| `grafana-histogram-api` | range | Captured no-parser Grafana histogram (`drop __error__[1m]`, `step=1m`); missing `detected_level`. |
+| `grafana-histogram-api` | range | Captured no-parser Grafana histogram (`drop __error__[1m]`, `step=1m`) with level grouping. |
 | `grafana-histogram-corpus-json` | range | Histogram over a JSON pipeline. |
 | `grafana-histogram-corpus-logfmt` | range | Histogram over a logfmt pipeline. |
 | `grafana-labels-scoped` | labels | `query=<selector>` label names. |
@@ -181,6 +188,54 @@ unsupported probes of
 [Deferred with `ErrUnsupported`](../query/logql.md#deferred-with-errunsupported), and `volume_range` static timestamp expectations
 (the deterministic generators start at `time.Now`, so those belong to unit
 tests or runtime-generated corpora).
+
+## Explore and Logs Drilldown checks
+
+The changes in Parkana 1.3.0 were checked with Grafana 13.3.0, Loki data source
+13.2.5 and Logs Drilldown 3.4.0. See [the walkthrough](../grafana-drilldown.md)
+for the browser steps. The following tests exercise the request shapes and
+the grouping rules independently of Grafana.
+
+```sh
+go test ./internal/query -run '^Test(ExploreContext|Discovery|DiscoveryBudget|DrilldownLevel|ProcessedLines)$'
+go test ./internal/logql -run '^Test(LevelInference|LevelReferences|VectorGrafanaHistogram)$'
+```
+
+For **Show context**, send the same start and end at the selected row's
+millisecond, expressed as Unix nanoseconds. Check the first, middle and last
+row of a file. Verify that the selector contains the stored stream labels
+and that the context shows surrounding lines. Parkana uses overlapping
+Parquet files and Loki uses its stream and chunk indexes. Their suggestions
+can differ during idle periods. Parkana always includes an empty `data`
+array when a label or series lookup finds nothing.
+
+For level detection, ingest the mixed-source rows from `TestDrilldownLevel`
+into a fresh Loki 3.7.9 instance with `discover_log_levels` enabled. Give
+the ten distinct rows separate timestamps inside a single minute. Run this
+instant query immediately after the last timestamp.
+
+```logql
+sum by (detected_level) (count_over_time({service_name="api"}[1m]))
+```
+
+Both engines returned five errors, two warnings and one each for `debug`,
+`Custom` and `Original`. Also check `sum by (level)` to guard against adding
+a second grouping key. Parkana preserves a stored `detected_level` label.
+Loki can also expose `detected_level_extracted` in field discovery when
+inferred metadata collides with that label.
+
+Compare the two rows from `TestDiscovery` separately. Compare fields by
+name, parser lists as sets and suggestions independently of ordering.
+The live Loki check reproduced the numeric label exclusions, the mixed
+JSON and logfmt `user_id` field, both suggested values and the disabled
+`patterns` response (404). Larger samples can differ because Parkana
+[limits discovery work](../query/logql.md#discovery-limits). Compare
+[processed line bytes](../query/logql.md#stats-and-volume) against the
+logical input to each scan. Loki's decompression counters measure different
+work.
+
+These checks cover selected requests. The full historical corpus has
+not been rerun with level discovery enabled.
 
 ## Unverified and next evidence
 

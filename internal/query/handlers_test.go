@@ -34,6 +34,8 @@ type queryResponseJSON struct {
 			Summary struct {
 				ExecTime             float64 `json:"execTime"`
 				TotalEntriesReturned int64   `json:"totalEntriesReturned"`
+				TotalBytesProcessed  int64   `json:"totalBytesProcessed"`
+				TotalLinesProcessed  int64   `json:"totalLinesProcessed"`
 			} `json:"summary"`
 		} `json:"stats"`
 	} `json:"data"`

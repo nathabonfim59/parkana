@@ -121,19 +121,21 @@ func selectSQL(sel plan.Selection, groups []fileGroup) selectQuery {
 // relation. The selection's matchers, line filters and time range are
 // pushed down into every group.
 func normRelation(c *compiler, sel plan.Selection, groups []fileGroup) {
-	relation(c, sel, groups, false)
+	relation(c, sel, groups, false, nil)
 }
 
 // relation compiles the normalized relation into c. When canonicalMeta is
 // true it projects each group's metadata already canonicalized (see
 // canonicalMetaExpr), which is exactly the row-identity form; when false it
-// keeps the raw stored order for normRelation's raw-order callers.
-func relation(c *compiler, sel plan.Selection, groups []fileGroup, canonicalMeta bool) {
+// keeps the raw stored order for normRelation's raw-order callers. When
+// metaKeys is non-empty (only used with canonicalMeta), each group also
+// projects group_meta_json restricted to those metadata keys.
+func relation(c *compiler, sel plan.Selection, groups []fileGroup, canonicalMeta bool, metaKeys []string) {
 	for gi, g := range groups {
 		if gi > 0 {
 			c.printf(" UNION ALL ")
 		}
-		c.groupSubquery(sel, g, canonicalMeta)
+		c.groupSubquery(sel, g, canonicalMeta, metaKeys)
 	}
 }
 
@@ -147,6 +149,26 @@ func relation(c *compiler, sel plan.Selection, groups []fileGroup, canonicalMeta
 // column and binds nothing.
 func canonicalMetaExpr(metaCol string) string {
 	return "CAST(to_json(map_from_entries(list_sort(map_entries(coalesce(" + metaCol + ", map([], [])))))) AS VARCHAR)"
+}
+
+// projectedMetaExpr appends the canonical JSON of metaCol restricted to
+// entries whose key appears in keys (bound as one VARCHAR[] parameter). NULL
+// and empty maps, and maps carrying none of keys, serialize to '{}'; matching
+// entries are sorted by key and value and preserve present empty strings and
+// NULL values exactly like canonicalMetaExpr.
+func (c *compiler) projectedMetaExpr(metaCol string, keys []string) {
+	c.printf("CAST(to_json(coalesce(map_from_entries(list_sort(list_filter(map_entries(coalesce(%s, map([], []))), lambda e: list_contains(", metaCol)
+	c.bind(keys)
+	c.printf(", e.key)))), map([], []))) AS VARCHAR)")
+}
+
+// omittedMetaExpr appends a boolean expression reporting whether metaCol holds
+// at least one entry whose key is not in keys (bound as one VARCHAR[]
+// parameter).
+func (c *compiler) omittedMetaExpr(metaCol string, keys []string) {
+	c.printf("len(list_filter(map_entries(coalesce(%s, map([], []))), lambda e: NOT list_contains(", metaCol)
+	c.bind(keys)
+	c.printf(", e.key))) > 0")
 }
 
 // distinctNormRelation compiles sel's normalized relation into c wrapped in a
@@ -167,16 +189,29 @@ func canonicalMetaExpr(metaCol string) string {
 // only in metadata. DISTINCT is blocking: it consumes every selected row
 // before a caller can order, limit or group, which is the required placement.
 func distinctNormRelation(c *compiler, sel plan.Selection, groups []fileGroup) {
+	distinctNormRelationWithMetaKeys(c, sel, groups, nil)
+}
+
+// distinctNormRelationWithMetaKeys is distinctNormRelation with an optional
+// group_meta_json and has_omitted_meta projection restricted to metaKeys.
+// Because both columns are pure functions of the row's metadata, including
+// them in DISTINCT preserves the exact stored-row identity while avoiding JSON
+// re-parsing in Aggregate.
+func distinctNormRelationWithMetaKeys(c *compiler, sel plan.Selection, groups []fileGroup, metaKeys []string) {
 	ts, line := quoteIdent(schema.ColTS), quoteIdent(schema.ColLine)
-	c.printf("SELECT DISTINCT %s, %s, labels_json, meta_json FROM (", ts, line)
-	relation(c, sel, groups, true)
+	if len(metaKeys) > 0 {
+		c.printf("SELECT DISTINCT %s, %s, labels_json, meta_json, group_meta_json, has_omitted_meta FROM (", ts, line)
+	} else {
+		c.printf("SELECT DISTINCT %s, %s, labels_json, meta_json FROM (", ts, line)
+	}
+	relation(c, sel, groups, true, metaKeys)
 	c.printf(")")
 }
 
 // groupSubquery compiles one group's normalized subquery. canonicalMeta
 // selects the row-identity metadata projection (canonicalMetaExpr) instead of
 // the raw physical-order JSON normRelation callers read.
-func (c *compiler) groupSubquery(sel plan.Selection, g fileGroup, canonicalMeta bool) {
+func (c *compiler) groupSubquery(sel plan.Selection, g fileGroup, canonicalMeta bool, metaKeys []string) {
 	ts, line := quoteIdent(schema.ColTS), quoteIdent(schema.ColLine)
 	labelsCol, metaCol := quoteIdent(schema.ColLabels), quoteIdent(schema.ColMeta)
 
@@ -189,11 +224,15 @@ func (c *compiler) groupSubquery(sel plan.Selection, g fileGroup, canonicalMeta 
 		c.printf("CAST(to_json(%s) AS VARCHAR)", metaCol)
 	}
 	c.printf(" AS meta_json")
-
-	c.printf(" FROM read_parquet([%s], union_by_name = true)", placeholders(len(g.paths)))
-	for _, p := range g.paths {
-		c.args = append(c.args, p)
+	if len(metaKeys) > 0 {
+		c.printf(", ")
+		c.projectedMetaExpr(metaCol, metaKeys)
+		c.printf(" AS group_meta_json, ")
+		c.omittedMetaExpr(metaCol, metaKeys)
+		c.printf(" AS has_omitted_meta")
 	}
+
+	c.parquetFrom(g)
 
 	// WHERE TRUE keeps the predicate list valid when a caller passes no
 	// matchers and no line filters (the private metadata reader); every
@@ -207,12 +246,23 @@ func (c *compiler) groupSubquery(sel plan.Selection, g fileGroup, canonicalMeta 
 		c.printf(" AND ")
 		c.lineFilterPred(f)
 	}
+	for _, eq := range sel.EntryEqual {
+		c.printf(" AND ")
+		c.entryEqualPred(eq, g)
+	}
 	// Stored _ts values are whole microseconds; bounds are rounded up to the
 	// µs grid so nanosecond boundaries never truncate onto the wrong side.
 	c.printf(" AND %s >= ", ts)
 	c.bind(time.UnixMicro(ceilMicro(sel.From)).UTC())
 	c.printf(" AND %s < ", ts)
 	c.bind(time.UnixMicro(ceilMicro(sel.Through)).UTC())
+}
+
+func (c *compiler) parquetFrom(g fileGroup) {
+	c.printf(" FROM read_parquet([%s], union_by_name = true)", placeholders(len(g.paths)))
+	for _, p := range g.paths {
+		c.args = append(c.args, p)
+	}
 }
 
 // canonicalLabelsExpr appends the complete, canonical label-map expression:
@@ -358,9 +408,38 @@ func (c *compiler) labelExpr(name string, g fileGroup) {
 	c.printf(", '')")
 }
 
+// entryEqualPred appends eq's exact equality predicate over the row's
+// effective entry value: exact-case promoted column if g promotes eq.Name,
+// then the labels map, then the structured metadata map, else empty string.
+// Because SQL coalesce skips only NULL and never empty string, a present empty
+// stream label wins over structured metadata, matching plan.EntryEqual.Matches.
+// Selection.Validate guarantees eq.Name and eq.Value are valid UTF-8.
+func (c *compiler) entryEqualPred(eq plan.EntryEqual, g fileGroup) {
+	if slices.Contains(g.promoted, eq.Name) {
+		c.printf("coalesce(%s, ", quoteIdent(eq.Name))
+		c.colMapExpr(schema.ColLabels, eq.Name)
+		c.printf(", ")
+		c.colMapExpr(schema.ColMeta, eq.Name)
+		c.printf(", '') = ")
+		c.bind(eq.Value)
+		return
+	}
+	c.printf("coalesce(")
+	c.colMapExpr(schema.ColLabels, eq.Name)
+	c.printf(", ")
+	c.colMapExpr(schema.ColMeta, eq.Name)
+	c.printf(", '') = ")
+	c.bind(eq.Value)
+}
+
 // mapExpr appends the labels map entry for a valid-UTF8 name.
 func (c *compiler) mapExpr(name string) {
-	c.printf("%s[", quoteIdent(schema.ColLabels))
+	c.colMapExpr(schema.ColLabels, name)
+}
+
+// colMapExpr appends the col map entry for a valid-UTF8 name.
+func (c *compiler) colMapExpr(col, name string) {
+	c.printf("%s[", quoteIdent(col))
 	c.bind(name)
 	c.printf("]")
 }

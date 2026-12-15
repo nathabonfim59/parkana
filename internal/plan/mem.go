@@ -109,18 +109,20 @@ func (m *MemSource) Aggregate(ctx context.Context, sel Selection, agg BucketAgg)
 		type key struct {
 			start        time.Time
 			labels, meta string
+			omitted      bool
 		}
 		sums := make(map[key]*Bucket)
 		for _, r := range m.selected(sel) {
-			k := key{start: agg.Start(r.TS), labels: r.Labels.String()}
+			meta, omitted := agg.ProjectMeta(r.Meta)
+			k := key{start: agg.Start(r.TS), labels: r.Labels.String(), omitted: omitted}
 			if agg.IncludeMeta {
-				k.meta = r.Meta.String()
+				k.meta = meta.String()
 			}
 			b := sums[k]
 			if b == nil {
-				b = &Bucket{Start: k.start, Labels: r.Labels}
+				b = &Bucket{Start: k.start, Labels: r.Labels, HasOmittedMeta: omitted}
 				if agg.IncludeMeta {
-					b.Meta = r.Meta
+					b.Meta = meta
 				}
 				sums[k] = b
 			}
@@ -133,7 +135,7 @@ func (m *MemSource) Aggregate(ctx context.Context, sel Selection, agg BucketAgg)
 		}
 		slices.SortFunc(out, func(a, b Bucket) int {
 			return cmp.Or(a.Start.Compare(b.Start), cmp.Compare(a.Labels.String(), b.Labels.String()),
-				cmp.Compare(a.Meta.String(), b.Meta.String()))
+				cmp.Compare(a.Meta.String(), b.Meta.String()), cmpBool(a.HasOmittedMeta, b.HasOmittedMeta))
 		})
 		for _, b := range out {
 			if err := ctx.Err(); err != nil {
@@ -145,4 +147,14 @@ func (m *MemSource) Aggregate(ctx context.Context, sel Selection, agg BucketAgg)
 			}
 		}
 	}
+}
+
+func cmpBool(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if !a {
+		return -1
+	}
+	return 1
 }

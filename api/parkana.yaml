@@ -4,7 +4,7 @@
 openapi: 3.1.0
 info:
   title: Parkana HTTP API
-  version: 1.2.2
+  version: 1.3.0
   license:
     name: MIT
     identifier: MIT
@@ -806,11 +806,11 @@ paths:
       tags: [Metadata]
       summary: List label names
       description: >-
-        Returns the sorted distinct label names of the streams that have at
-        least one entry in [start, end], both bounds inclusive. The optional
-        `query` selector restricts the streams. An inverted range (end before
-        start) is accepted and returns no names. When no name matches, the
-        response has no `data` field. Read pipelines do not apply.
+        Returns sorted distinct label names in overlapping Parquet files.
+        Parkana widens windows shorter than a minute around their midpoint
+        and includes both endpoint milliseconds. The optional `query` selector
+        restricts the streams. The response includes `data: []` for an
+        inverted range or no matches. Read pipelines do not apply.
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
         - $ref: '#/components/parameters/QSelectorOptional'
@@ -847,7 +847,8 @@ paths:
       description: >-
         Same as `GET /loki/api/v1/labels`, with the parameters sent as an
         `application/x-www-form-urlencoded` body. Query string parameters are
-        accepted too; the body value wins when a name appears in both.
+        accepted too. The body value wins when a name appears in both.
+        Empty results include `data: []`.
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
       requestBody:
@@ -884,12 +885,10 @@ paths:
       tags: [Metadata]
       summary: List the values of one label
       description: >-
-        Returns the sorted distinct values of the label `name` across the
-        streams that have at least one entry in [start, end], both bounds
-        inclusive. The optional `query` selector restricts the streams. An
-        inverted range is accepted and returns no values. When no value
-        matches, the response has no `data` field. This route accepts GET
-        only; POST answers 405. Read pipelines do not apply.
+        Returns the sorted distinct values of `name` in the same overlapping
+        files as `/labels`, with the same optional `query` selector. A missing
+        label, no matches or an inverted range returns `data: []`.
+        Read pipelines do not apply.
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
         - $ref: '#/components/parameters/QLabelName'
@@ -921,6 +920,46 @@ paths:
         '504':
           $ref: '#/components/responses/QTimeout'
 
+    post:
+      operationId: labelValuesPost
+      tags: [Metadata]
+      summary: List the values of one label with a form body
+      description: >-
+        Same as `GET /loki/api/v1/label/{name}/values`, with the parameters sent as an
+        `application/x-www-form-urlencoded` body. Query string parameters are
+        accepted too. The body value wins when a name appears in both.
+        Empty results include `data: []`.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/QLabelName'
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/QLabelsForm'
+      responses:
+        '200':
+          $ref: '#/components/responses/QLabelsOK'
+        '400':
+          $ref: '#/components/responses/LokiError'
+          description: The form body or a parameter does not parse, or the selector does not parse.
+        '401':
+          $ref: '#/components/responses/LokiError'
+          description: The X-Scope-OrgID header names an invalid or disallowed tenant.
+        '499':
+          $ref: '#/components/responses/QClientClosed'
+        '500':
+          $ref: '#/components/responses/LokiError'
+          description: The read failed on the server.
+        '501':
+          $ref: '#/components/responses/LokiError'
+          description: This process does not run the querier role.
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+        '504':
+          $ref: '#/components/responses/QTimeout'
+
   /loki/api/v1/series:
     get:
       operationId: series
@@ -928,10 +967,9 @@ paths:
       summary: List the label sets of matching streams
       description: >-
         Returns the distinct full label sets of the streams that match any of
-        the selectors in `match[]` or `match` and have at least one entry in
-        [start, end], both bounds inclusive. Both parameter names are read
-        and combined; duplicate selectors count once and the selectors are
-        OR-combined. No selector, or a single `{}`, selects every stream. An
+        the selectors in `match[]` or `match` in the same overlapping files
+        as `/labels`. Parkana combines both parameter names and ignores
+        duplicate selectors. No selector, or a single `{}`, selects every stream. An
         inverted range is accepted and returns an empty list. `data` is
         always an array, empty when nothing matches. Read pipelines do not
         apply.
@@ -1008,6 +1046,327 @@ paths:
           $ref: '#/components/responses/QShuttingDown'
         '504':
           $ref: '#/components/responses/QTimeout'
+
+  /loki/api/v1/drilldown-limits:
+    get:
+      operationId: drilldownLimits
+      tags: [Metadata]
+      summary: Read Logs Drilldown settings
+      description: >-
+        Returns the Loki compatibility version, query timeout, entry and series
+        limits and feature settings without scanning logs. The ordered
+        `limits.log_level_fields` list controls level detection for stream
+        labels and structured metadata. Volume and query-time level discovery
+        are enabled. Pattern ingestion is disabled.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        '200':
+          description: Settings for the current tenant, without a status or data wrapper.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QDrilldownLimits'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+  /loki/api/v1/detected_labels:
+    get:
+      operationId: detectedLabels
+      tags: [Metadata]
+      summary: Discover stream labels
+      description: >-
+        Estimates the number of distinct values for up to 1,000 stream label
+        names in recent overlapping files. Supply a bare selector in `query`
+        or omit it for all streams. Numeric and UUID identifiers are skipped
+        except for binary flags and the keys `cluster`, `namespace`, `instance`
+        and `pod`. The sample covers up to 128 files or 512 MiB, with a
+        single larger file allowed up to 2 GiB. An inverted range returns 400.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/QSelectorOptional'
+        - $ref: '#/components/parameters/QStart'
+        - $ref: '#/components/parameters/QEnd'
+        - $ref: '#/components/parameters/QSince'
+      responses:
+        '200':
+          description: Sorted label names and estimates. No matches return an empty detectedLabels array.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QDetectedLabels'
+              examples:
+                labels:
+                  value: {detectedLabels: [{label: level, cardinality: 3}, {label: service_name, cardinality: 1}]}
+                empty:
+                  value: {detectedLabels: []}
+        '400':
+          $ref: '#/components/responses/LokiError'
+        '499':
+          $ref: '#/components/responses/QClientClosed'
+        '500':
+          $ref: '#/components/responses/LokiError'
+        '504':
+          $ref: '#/components/responses/QTimeout'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+    post:
+      operationId: detectedLabelsPost
+      tags: [Metadata]
+      summary: Discover stream labels with a form body
+      description: >-
+        Same sampled label estimates as `GET /loki/api/v1/detected_labels`.
+        Send the optional selector and time bounds as form fields. Form
+        values take precedence over query parameters.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/QLabelsForm'
+      responses:
+        '200':
+          description: Sorted label names and estimates. No matches return an empty detectedLabels array.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QDetectedLabels'
+        '400':
+          $ref: '#/components/responses/LokiError'
+        '499':
+          $ref: '#/components/responses/QClientClosed'
+        '500':
+          $ref: '#/components/responses/LokiError'
+        '504':
+          $ref: '#/components/responses/QTimeout'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+  /loki/api/v1/detected_fields:
+    get:
+      operationId: detectedFields
+      tags: [Metadata]
+      summary: Discover log fields
+      description: >-
+        Samples the newest matching entries after read pipelines and the
+        requested LogQL stages. Includes structured metadata, detected levels,
+        parsed fields and fields from JSON objects or logfmt lines. Counts
+        describe the sample. The minimum step is 1 ms. An inverted range,
+        a metric query or a limit above the maximum returns 400. The sample
+        retains up to 16 MiB of lines and labels and up to 100,000 distinct
+        field and value pairs. The file budget matches `detected_labels`.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/QFieldQuery'
+        - $ref: '#/components/parameters/QStart'
+        - $ref: '#/components/parameters/QEnd'
+        - $ref: '#/components/parameters/QSince'
+        - $ref: '#/components/parameters/QStep'
+        - $ref: '#/components/parameters/QFieldLines'
+        - $ref: '#/components/parameters/QFieldLimit'
+        - $ref: '#/components/parameters/QFieldLimitAlias'
+      responses:
+        '200':
+          description: The fields array is always present. A nonempty result also includes the requested limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QDetectedFields'
+              examples:
+                fields:
+                  value:
+                    fields:
+                      - {label: detected_level, type: string, cardinality: 2, parsers: null}
+                      - {label: user_id, type: int, cardinality: 3, parsers: [json, logfmt], jsonPath: [user, id]}
+                    limit: 1000
+                empty:
+                  value: {fields: []}
+        '400':
+          $ref: '#/components/responses/LokiError'
+        '499':
+          $ref: '#/components/responses/QClientClosed'
+        '500':
+          $ref: '#/components/responses/LokiError'
+        '504':
+          $ref: '#/components/responses/QTimeout'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+    post:
+      operationId: detectedFieldsPost
+      tags: [Metadata]
+      summary: Discover log fields with a form body
+      description: >-
+        Same field sample as `GET /loki/api/v1/detected_fields`. Send a
+        LogQL log query, time bounds and sampling limits as form fields.
+        Form values take precedence over query parameters.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/QFieldForm'
+      responses:
+        '200':
+          description: The fields array is always present. A nonempty result also includes the requested limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QDetectedFields'
+        '400':
+          $ref: '#/components/responses/LokiError'
+        '499':
+          $ref: '#/components/responses/QClientClosed'
+        '500':
+          $ref: '#/components/responses/LokiError'
+        '504':
+          $ref: '#/components/responses/QTimeout'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+  /loki/api/v1/detected_field/{name}/values:
+    get:
+      operationId: detectedFieldValues
+      tags: [Metadata]
+      summary: Suggest field values
+      description: >-
+        Returns sorted distinct suggestions for the named metadata or parsed
+        field using the same backward sample and limits as `detected_fields`.
+        Values are strings, including numbers. Parsed byte quantities use
+        compact decimal units. Use `/label/{name}/values` for stream labels.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/QFieldName'
+        - $ref: '#/components/parameters/QFieldQuery'
+        - $ref: '#/components/parameters/QStart'
+        - $ref: '#/components/parameters/QEnd'
+        - $ref: '#/components/parameters/QSince'
+        - $ref: '#/components/parameters/QStep'
+        - $ref: '#/components/parameters/QFieldLines'
+        - $ref: '#/components/parameters/QFieldLimit'
+        - $ref: '#/components/parameters/QFieldLimitAlias'
+      responses:
+        '200':
+          description: The values array is empty for an unknown field. Only nonempty results include limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QDetectedFieldValues'
+              examples:
+                messages:
+                  value: {values: ['card gateway timeout', 'order failed'], limit: 10}
+                empty:
+                  value: {values: []}
+        '400':
+          $ref: '#/components/responses/LokiError'
+        '499':
+          $ref: '#/components/responses/QClientClosed'
+        '500':
+          $ref: '#/components/responses/LokiError'
+        '504':
+          $ref: '#/components/responses/QTimeout'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+    post:
+      operationId: detectedFieldValuesPost
+      tags: [Metadata]
+      summary: Suggest field values with a form body
+      description: >-
+        Same suggestions as `GET /loki/api/v1/detected_field/{name}/values`.
+        Specify the field in the path and send the log query and optional
+        limits as form fields. Form values take precedence over query parameters.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/QFieldName'
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/QFieldForm'
+      responses:
+        '200':
+          description: The values array is empty for an unknown field. Only nonempty results include limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QDetectedFieldValues'
+        '400':
+          $ref: '#/components/responses/LokiError'
+        '499':
+          $ref: '#/components/responses/QClientClosed'
+        '500':
+          $ref: '#/components/responses/LokiError'
+        '504':
+          $ref: '#/components/responses/QTimeout'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+  /loki/api/v1/patterns:
+    get:
+      operationId: patterns
+      tags: [Metadata]
+      summary: Query log patterns
+      description: Pattern ingestion is disabled. Clients can check drilldown-limits before requesting patterns.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        '404':
+          $ref: '#/components/responses/LokiError'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
+
+    post:
+      operationId: patternsPost
+      tags: [Metadata]
+      summary: Query log patterns with a form body
+      description: Pattern ingestion is disabled. Clients can check drilldown-limits before requesting patterns.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        '404':
+          $ref: '#/components/responses/LokiError'
+        '401':
+          $ref: '#/components/responses/LokiError'
+        '501':
+          $ref: '#/components/responses/LokiError'
+        '503':
+          $ref: '#/components/responses/QShuttingDown'
 
   /loki/api/v1/index/stats:
     get:
@@ -1612,6 +1971,34 @@ components:
       schema:
         type: string
       example: 'sum by (level) (count_over_time({app="example"}[5m]))'
+    QFieldName:
+      name: name
+      in: path
+      required: true
+      description: A structured metadata key or parsed field name returned by detected_fields.
+      schema: {type: string}
+      example: message
+    QFieldQuery:
+      name: query
+      in: query
+      required: true
+      description: A LogQL stream selector with optional pipeline stages.
+      schema: {type: string}
+    QFieldLines:
+      name: line_limit
+      in: query
+      description: Maximum number of matching lines to sample. The configured log entry limit also applies.
+      schema: {type: integer, minimum: 1, maximum: 5000, default: 100}
+    QFieldLimit:
+      name: limit
+      in: query
+      description: Maximum number of fields or distinct suggestions to return.
+      schema: {type: integer, minimum: 1, maximum: 1000, default: 1000}
+    QFieldLimitAlias:
+      name: field_limit
+      in: query
+      description: Legacy alias used when limit is absent or empty.
+      schema: {type: integer, minimum: 1, maximum: 1000}
     QSelectorOptional:
       name: query
       in: query
@@ -1861,8 +2248,7 @@ components:
             $ref: '#/components/schemas/QQueryResponse'
     QLabelsOK:
       description: >-
-        The sorted distinct names or values. `data` is omitted when the list
-        is empty.
+        The sorted distinct names or values. Empty results have `data: []`.
       content:
         application/json:
           schema:
@@ -1871,9 +2257,9 @@ components:
             values:
               value: {status: success, data: [app, env]}
             empty:
-              value: {status: success}
+              value: {status: success, data: []}
     QSeriesOK:
-      description: The distinct matching label sets.
+      description: The distinct matching label sets. No matches return an empty data array.
       content:
         application/json:
           schema:
@@ -2178,9 +2564,86 @@ components:
         limit: {type: integer, minimum: 1, default: 100}
         direction: {type: string, enum: [forward, backward], default: backward}
 
+    QDrilldownLimits:
+      type: object
+      required: [limits, pattern_ingester_enabled, version]
+      properties:
+        limits:
+          type: object
+          properties:
+            max_entries_limit_per_query: {type: integer}
+            max_query_series: {type: integer}
+            query_timeout: {type: string}
+            discover_log_levels: {type: boolean, description: Derive detected_level at query time for existing and new data.}
+            log_level_fields: {type: array, items: {type: string}}
+            volume_enabled: {type: boolean}
+            metric_aggregation_enabled: {type: boolean}
+            pattern_persistence_enabled: {type: boolean}
+        pattern_ingester_enabled: {type: boolean, const: false}
+        version: {type: string}
+    QDetectedLabels:
+      type: object
+      description: >-
+        Up to two detection requests run concurrently per querier. The
+        ten-second deadline includes waiting for a slot. A shorter configured
+        query timeout takes precedence. These limits also apply to field and
+        field value discovery.
+      required: [detectedLabels]
+      properties:
+        detectedLabels:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required: [label, cardinality]
+            properties:
+              label: {type: string}
+              cardinality: {type: integer}
+    QFieldForm:
+      type: object
+      description: >-
+        A log query with optional pipeline stages. The minimum step is 1 ms.
+        The configured entry limit also applies to line_limit. When limit is
+        absent or empty, field_limit supplies the maximum result count.
+      required: [query]
+      properties:
+        query: {type: string}
+        start: {$ref: '#/components/schemas/QTimestamp'}
+        end: {$ref: '#/components/schemas/QTimestamp'}
+        since: {type: string, default: 1h}
+        step: {type: string}
+        line_limit: {type: integer, minimum: 1, maximum: 5000, default: 100}
+        limit: {type: integer, minimum: 1, maximum: 1000, default: 1000}
+        field_limit: {type: integer, minimum: 1, maximum: 1000}
+    QDetectedFields:
+      type: object
+      required: [fields]
+      properties:
+        limit: {type: integer, minimum: 1, maximum: 1000}
+        fields:
+          type: array
+          maxItems: 1000
+          items:
+            type: object
+            required: [label, cardinality, type, parsers]
+            properties:
+              label: {type: string}
+              cardinality: {type: integer, description: Distinct values observed in the sample.}
+              type: {type: string, enum: [int, float, boolean, duration, bytes, string]}
+              parsers:
+                type: [array, 'null']
+                description: Metadata alone has null parsers. A field can occur in both JSON and logfmt lines.
+                items: {type: string, enum: [json, logfmt]}
+              jsonPath: {type: array, items: {type: string}, description: Original JSON keys in path order before flattening.}
+    QDetectedFieldValues:
+      type: object
+      required: [values]
+      properties:
+        limit: {type: integer, minimum: 1, maximum: 1000}
+        values: {type: array, maxItems: 1000, uniqueItems: true, items: {type: string}}
     QLabelsForm:
       type: object
-      description: Form fields of `POST /loki/api/v1/labels`. They match the GET query parameters.
+      description: Form fields for label names, values and detected labels. They match the GET query parameters.
       properties:
         query: {type: string, description: An optional bare stream selector.}
         start: {$ref: '#/components/schemas/QTimestamp'}
@@ -2356,10 +2819,11 @@ components:
     QStats:
       type: object
       description: >-
-        Loki's statistics object. Parkana fills only `summary.execTime` and
-        `summary.totalEntriesReturned` for query and query_range; every other
-        counter is present and zero. The volume endpoints return this object
-        with every field zero.
+        For query and query_range, Parkana reports elapsed time, entries
+        returned, processed lines and bytes, and per-second rates. Counts
+        cover rows and logical line bytes delivered by each storage scan
+        after filtering and deduplication, before read pipelines. Repeated
+        scans contribute separately. The volume endpoints return zeroes.
       required: [summary, querier, ingester, cache, index]
       properties:
         summary: {$ref: '#/components/schemas/QStatsSummary'}
@@ -2488,12 +2952,12 @@ components:
 
     QLabelsResponse:
       type: object
-      required: [status]
+      required: [status, data]
       properties:
         status: {type: string, const: success}
         data:
           type: array
-          description: Sorted distinct names or values. Omitted when empty.
+          description: Sorted distinct names or values. Empty when nothing matches.
           items: {type: string}
 
     QSeriesResponse:

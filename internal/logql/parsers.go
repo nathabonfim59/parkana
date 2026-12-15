@@ -187,6 +187,7 @@ type jsonMember struct {
 // nil); every 256 parsed nodes it checks cancellation so a huge malformed line
 // cannot postpone a canceled request until the walk finishes.
 type jsonScanner struct {
+	paths    map[string][]string // optional original paths for field discovery
 	src      string
 	ctx      context.Context
 	nodes    int
@@ -450,6 +451,12 @@ func (s *jsonScanner) flattenJSON(e *logEntry, v *jsonValue, prefix []string) er
 		}
 		if m.value.err != nil {
 			return m.value.err
+		}
+		if s.paths != nil && name != "" && m.value.kind != jsonNull && m.value.kind != jsonArray {
+			key := e.parserKey(name)
+			if !e.alreadyExtracted(key) {
+				s.paths[key] = parts
+			}
 		}
 		switch m.value.kind {
 		case jsonString:

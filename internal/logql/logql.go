@@ -53,6 +53,9 @@ func (e *Engine) Query(ctx context.Context, src plan.Source, p plan.Params) (pla
 	}
 	q, ok := expr.(*LogQuery)
 	if !ok {
+		if ctx.Value(fieldBudgetKey{}) != nil {
+			return plan.Result{}, fmt.Errorf("logql: field detection requires a log query: %w", plan.ErrBadQuery)
+		}
 		// Metric range queries are normalized once, here, before any
 		// recursion or window arithmetic: Loki's frontend truncates the step
 		// to milliseconds and aligns start/end to its step grid. Log queries
@@ -75,6 +78,7 @@ func (e *Engine) Query(ctx context.Context, src plan.Source, p plan.Params) (pla
 	if err != nil {
 		return plan.Result{}, err
 	}
+	c.detectLevel = c.detectLevel || ctx.Value(fieldBudgetKey{}) != nil
 	return e.queryLogs(ctx, src, c, p)
 }
 
@@ -98,12 +102,19 @@ type CompiledLogQuery struct {
 	matchers []plan.Matcher
 	// pushdown are the pre-barrier line filters plan.Selection can express.
 	pushdown []plan.LineFilter
-	// stages is the ordered Go-side pipeline; it always includes every line
-	// filter, including the ones also pushed down.
+	// entryEqual are the initial-run string-equality label filters pushed to
+	// plan.Selection.EntryEqual.
+	entryEqual []plan.EntryEqual
+	// stages is the complete ordered Go-side pipeline; Process (live tail)
+	// runs every stage, including filters also pushed down to Selection.
 	stages []pipelineStage
+	// storedStages is the Go-side pipeline for stored queries: it omits
+	// EntryEqual stages already enforced by plan.Source.
+	storedStages []pipelineStage
 	// exact reports that no Go-side stage can drop a row the Selection
 	// admits, so a Source limit may be pushed down safely.
-	exact bool
+	exact       bool
+	detectLevel bool
 }
 
 // logEntry is the mutable row a Go-side pipeline stage sees: the final stream
@@ -156,22 +167,28 @@ type pipelineStage interface {
 // until it lands.
 
 // compileLogQuery compiles a parsed log query. Line filters before a
-// line-mutating stage are also pushed into the Selection when plan can express
-// them; the Go-side stages always keep every filter so Process is complete on
-// its own for tail.
+// line-mutating stage and pushable string-equality label filters in the
+// initial run of line filters and such equalities are pushed into the
+// Selection; c.stages always keeps every filter so Process is complete on its
+// own for live tail, while c.storedStages skips pushed EntryEqual stages so
+// stored queries do not evaluate them again in Go.
 func compileLogQuery(q *LogQuery) (*CompiledLogQuery, error) {
 	c := &CompiledLogQuery{
-		matchers: slices.Clone(q.Selector.Matchers),
-		exact:    true,
+		matchers:    slices.Clone(q.Selector.Matchers),
+		detectLevel: slices.ContainsFunc(q.Stages, stageNeedsLevel),
+		exact:       portableMatchers(q.Selector.Matchers),
 	}
 	lineChanged := false
+	entryEqualStopped := false
 	for _, st := range q.Stages {
 		if lf, ok := st.(*LineFilter); ok {
 			m, err := compileLineFilter(lf)
 			if err != nil {
 				return nil, err
 			}
-			c.stages = append(c.stages, lineFilterStage{m: m})
+			ps := lineFilterStage{m: m}
+			c.stages = append(c.stages, ps)
+			c.storedStages = append(c.storedStages, ps)
 			if !lineChanged {
 				if fs, ok := pushableLineFilters(m); ok {
 					c.pushdown = append(c.pushdown, fs...)
@@ -180,6 +197,18 @@ func compileLogQuery(q *LogQuery) (*CompiledLogQuery, error) {
 			}
 			c.exact = false
 			continue
+		}
+		if !entryEqualStopped {
+			if eqs, ok := pushableEntryEqual(st); ok {
+				ps, err := compileStage(st)
+				if err != nil {
+					return nil, err
+				}
+				c.stages = append(c.stages, ps)
+				c.entryEqual = append(c.entryEqual, eqs...)
+				continue
+			}
+			entryEqualStopped = true
 		}
 		if _, ok := st.(*LineFormat); ok {
 			// A line filter after line_format sees the formatted line, so
@@ -191,7 +220,9 @@ func compileLogQuery(q *LogQuery) (*CompiledLogQuery, error) {
 		if err != nil {
 			return nil, err
 		}
+		c.detectLevel = c.detectLevel || formatNeedsLevel(ps)
 		c.stages = append(c.stages, ps)
+		c.storedStages = append(c.storedStages, ps)
 	}
 	return c, nil
 }
@@ -238,6 +269,17 @@ func (c *CompiledLogQuery) Process(ctx context.Context, t tenant.ID, r plan.Row)
 // final labels, the line and the separate __error__ state, which the public
 // Process API (kept frozen for tail) encodes as labels.
 func (c *CompiledLogQuery) process(ctx context.Context, t tenant.ID, r plan.Row) (*logEntry, bool, error) {
+	return c.processStages(ctx, t, r, c.stages)
+}
+
+// processStored runs only the Go stages not already enforced by plan.Source
+// (pushed EntryEqual stages are skipped). Stored log and metric queries use
+// it; live tail keeps Process (which runs every stage).
+func (c *CompiledLogQuery) processStored(ctx context.Context, t tenant.ID, r plan.Row) (*logEntry, bool, error) {
+	return c.processStages(ctx, t, r, c.storedStages)
+}
+
+func (c *CompiledLogQuery) processStages(ctx context.Context, t tenant.ID, r plan.Row, stages []pipelineStage) (*logEntry, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, fmt.Errorf("logql: process: %w", err)
 	}
@@ -258,8 +300,15 @@ func (c *CompiledLogQuery) process(ctx context.Context, t tenant.ID, r plan.Row)
 	// Structured metadata enters through Loki's LabelsBuilder.Add, not a raw
 	// copy: base collisions become _extracted and the error names feed the
 	// builder state.
+	if c.detectLevel {
+		meta, ok := keyedLevel(r.Labels, r.Meta)
+		if !ok {
+			meta = upsertLabel(slices.Clone(meta), detectedLevel, lineLevel(ctx, r.Line))
+		}
+		r.Meta = meta
+	}
 	addEntryMetadata(e, r.Meta)
-	for _, st := range c.stages {
+	for _, st := range stages {
 		keep, err := st.process(ctx, e)
 		if err != nil {
 			return nil, false, err
@@ -297,6 +346,7 @@ func (e *Engine) queryLogs(ctx context.Context, src plan.Source, c *CompiledLogQ
 		return plan.Result{}, errors.New("logql: nil source")
 	}
 	sel := c.selection(p)
+	budget, sampling := ctx.Value(fieldBudgetKey{}).(int)
 	var (
 		streams  streamSet
 		emitted  int
@@ -310,17 +360,28 @@ func (e *Engine) queryLogs(ctx context.Context, src plan.Source, c *CompiledLogQ
 		if err := ctx.Err(); err != nil {
 			return plan.Result{}, fmt.Errorf("logql: select: %w", err)
 		}
-		labels, entry, keep, err := c.Process(ctx, p.Tenant, row)
+		le, keep, err := c.processStored(ctx, p.Tenant, row)
 		if err != nil {
 			return plan.Result{}, err
 		}
 		if !keep {
 			continue
 		}
+		labels := le.labels
+		entry := plan.Entry{TS: le.ts, Line: le.line, Meta: le.meta, Parsed: entryParsed(le.parsed, le.err, le.errDetails)}
 		// Interval sampling uses the previous emitted row, globally across
 		// streams and ignoring rows the pipeline rejected.
 		if p.Interval > 0 && haveLast && !intervalPass(last, entry.TS, p.Interval, p.Direction) {
 			continue
+		}
+		if sampling {
+			budget -= sampleSize(labels, entry)
+			if budget < 0 {
+				if emitted == 0 {
+					return plan.Result{}, fmt.Errorf("logql: first field sample exceeds byte budget: %w", plan.ErrLimit)
+				}
+				break
+			}
 		}
 		streams.add(labels, entry)
 		last, haveLast = entry.TS, true

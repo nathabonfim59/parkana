@@ -1,0 +1,116 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "Parkana",
+  "id": "parkana-apm-app",
+  "backend": false,
+  "autoEnabled": true,
+  "info": {
+    "keywords": ["parkana", "apm", "logs", "observability"],
+    "description": "Service health, logs, and alerts backed by Parkana.",
+    "author": {
+      "name": "Parkana"
+    },
+    "logos": {
+      "small": "img/logo.svg",
+      "large": "img/logo.svg"
+    },
+    "version": "%VERSION%",
+    "updated": "%TODAY%"
+  },
+  "includes": [
+    {
+      "type": "page",
+      "name": "Services",
+      "path": "a/parkana-apm-app/services",
+      "role": "Viewer",
+      "addToNav": true,
+      "defaultNav": true,
+      "icon": "apps"
+    },
+    {
+      "type": "page",
+      "name": "Logs",
+      "path": "a/parkana-apm-app/logs",
+      "role": "Viewer",
+      "addToNav": true
+    },
+    {
+      "type": "page",
+      "name": "Investigate",
+      "path": "a/parkana-apm-app/investigate",
+      "role": "Viewer",
+      "addToNav": true
+    },
+    {
+      "type": "page",
+      "name": "Regex builder",
+      "path": "a/parkana-apm-app/regex",
+      "role": "Viewer",
+      "addToNav": true
+    },
+    {
+      "type": "page",
+      "name": "Alerts",
+      "path": "a/parkana-apm-app/alerts",
+      "role": "Viewer",
+      "addToNav": true
+    },
+    {
+      "type": "page",
+      "name": "Saved queries",
+      "path": "a/parkana-apm-app/saved",
+      "role": "Viewer",
+      "addToNav": true
+    }
+  ],
+  "dependencies": {
+    "grafanaDependency": ">=13.3.0",
+    "plugins": [],
+    "extensions": {
+      "exposedComponents": ["grafana/add-to-dashboard-form/v1"]
+    }
+  },
+  "preload": true,
+  "extensions": {
+    "addedLinks": [
+      {
+        "title": "Parkana services",
+        "description": "Review service logs and firing alerts",
+        "targets": ["grafana/commandpalette/action"]
+      },
+      {
+        "title": "View service in Parkana",
+        "description": "Inspect this service over the Explore time range",
+        "targets": ["grafana/explore/toolbar/action"]
+      },
+      {
+        "title": "Parkana Logs",
+        "description": "Open Logs in Parkana",
+        "targets": ["grafana/commandpalette/action"]
+      },
+      {
+        "title": "Parkana Investigate",
+        "description": "Open Investigate in Parkana",
+        "targets": ["grafana/commandpalette/action"]
+      },
+      {
+        "title": "Open in Parkana Logs",
+        "description": "Open the matching Loki query in Parkana",
+        "targets": ["grafana/dashboard/panel/menu"]
+      },
+      {
+        "title": "View service in Parkana",
+        "description": "Inspect this resource in Parkana",
+        "targets": ["grafana/logsview/resource-attributes"]
+      }
+    ],
+    "addedComponents": [
+      {
+        "title": "Open in Parkana Logs",
+        "description": "Open this Loki query in Parkana",
+        "targets": ["grafana/query-editor-row/actions/v1"]
+      }
+    ]
+  }
+}

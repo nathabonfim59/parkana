@@ -1106,7 +1106,7 @@ func TestEvalRangeSeriesGrafanaHistogramSeam(t *testing.T) {
 	}
 	want := map[string]float64{
 		lab("level", "info", "detected_level", "error").String(): 1,
-		lab("level", "info").String():                            1,
+		lab("level", "info", "detected_level", "info").String():  1,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("grouped series = %v, want %v", got, want)

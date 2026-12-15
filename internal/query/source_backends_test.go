@@ -199,12 +199,17 @@ func newBackendEnvCatalog(t *testing.T, bc backendCase, files []plantest.File) *
 
 	plantest.Load(t, store, cat, files)
 	res := &countingResolver{fileResolver: cache}
+	parallel := 0
+	if kind == backendS3 {
+		parallel = maxParallelFetches // as the querier role sets it
+	}
 	return &backendEnv{
 		kind: kind, store: store, cat: cat, cache: cache, sidecars: sidecars,
 		scanReg: reg, res: res, db: db,
 		src: newSourceWithOptions(db, cat, res, defaultStreamLabels, sourceOptions{
 			sidecars: sidecars,
 			metrics:  metrics,
+			parallel: parallel,
 		}),
 		dir:   dir,
 		files: collectCatalogFiles(t, base),

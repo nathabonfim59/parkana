@@ -57,6 +57,7 @@ func (c *CompiledLogQuery) selection(p plan.Params) plan.Selection {
 		Tenant:      p.Tenant,
 		Matchers:    slices.Clone(c.matchers),
 		LineFilters: slices.Clone(c.pushdown),
+		EntryEqual:  slices.Clone(c.entryEqual),
 		From:        ceilMicro(p.Start),
 		Through:     throughMicro(p.End),
 		Direction:   p.Direction,
@@ -560,6 +561,41 @@ func simplifyConcatAlternate(re *syntax.Regexp, literal []byte, fold bool, curr 
 	return curr, true
 }
 
+// foldFlag matches an inline flag group that may turn on case folding.
+var foldFlag = regexp.MustCompile(`\(\?[a-zA-Z-]*i`)
+
+// portableRegexp reports whether a storage engine's RE2 surely matches the same
+// strings as Go's regexp. The two ship different Unicode versions, so they can
+// disagree on character properties (\p) and on case folding outside ASCII. The
+// test reads the pattern's text and may refuse a portable one, never the reverse.
+func portableRegexp(pattern string) bool {
+	if strings.Contains(pattern, `\p`) || strings.Contains(pattern, `\P`) {
+		return false
+	}
+	if !foldFlag.MatchString(pattern) {
+		return true
+	}
+	for i := range len(pattern) {
+		if pattern[i] >= utf8.RuneSelf {
+			return false
+		}
+		// \x and octal escapes can spell a character outside ASCII.
+		if pattern[i] == '\\' && i+1 < len(pattern) && (pattern[i+1] == 'x' || pattern[i+1] >= '0' && pattern[i+1] <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// portableMatchers reports whether storage surely decides every matcher as Go
+// does. If not, a stored query must check the rows again in Go before it limits
+// or counts them.
+func portableMatchers(ms []plan.Matcher) bool {
+	return !slices.ContainsFunc(ms, func(m plan.Matcher) bool {
+		return (m.Type == plan.MatchRegexp || m.Type == plan.MatchNotRegexp) && !portableRegexp(m.Value)
+	})
+}
+
 // pushableLineFilters returns plan line filters whose conjunction is
 // language-equivalent to m, or ok=false when plan.Selection cannot express it
 // (it only ANDs, and has no "line is non-empty" filter). The result is used in
@@ -578,6 +614,9 @@ func pushableLineFilters(m lineMatcher) ([]plan.LineFilter, bool) {
 		}
 		return []plan.LineFilter{f}, true
 	case lineMatchRegexp:
+		if !portableRegexp(m.re.String()) {
+			return nil, false
+		}
 		f, err := plan.NewLineFilter(plan.LineRegexp, m.re.String())
 		if err != nil {
 			return nil, false
@@ -596,6 +635,9 @@ func pushableLineFilters(m lineMatcher) ([]plan.LineFilter, bool) {
 			}
 			return []plan.LineFilter{f}, true
 		case lineMatchRegexp:
+			if !portableRegexp(sub.re.String()) {
+				return nil, false
+			}
 			f, err := plan.NewLineFilter(plan.LineNotRegexp, sub.re.String())
 			if err != nil {
 				return nil, false

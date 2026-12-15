@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/nathabonfim59/parkana/internal/logs"
@@ -83,9 +84,22 @@ const (
 func aggregateSQL(sel plan.Selection, agg plan.BucketAgg, groups []fileGroup) selectQuery {
 	c := compiler{}
 	ts, line := quoteIdent(schema.ColTS), quoteIdent(schema.ColLine)
+	var metaKeys []string
+	if agg.IncludeMeta && len(agg.MetaKeys) > 0 {
+		metaKeys = slices.Clone(agg.MetaKeys)
+		slices.Sort(metaKeys)
+		metaKeys = slices.Compact(metaKeys)
+	}
+	metaCol := "meta_json"
+	if len(metaKeys) > 0 {
+		metaCol = "group_meta_json"
+	}
 	c.printf("SELECT CAST((d - ((d %% w + w) %% w)) // w AS BIGINT) AS bucket, labels_json")
 	if agg.IncludeMeta {
-		c.printf(", meta_json")
+		c.printf(", %s", metaCol)
+		if len(metaKeys) > 0 {
+			c.printf(", has_omitted_meta")
+		}
 	}
 	c.printf(", count(*), CAST(sum(octet_length(encode(%s))) AS BIGINT) AS bytes FROM (", line)
 	c.printf("SELECT greatest(%d, least(%d, CAST(epoch_us(%s) AS HUGEINT) * 1000 - (CAST(", nsSatMin, nsSatMax, ts)
@@ -96,13 +110,19 @@ func aggregateSQL(sel plan.Selection, agg plan.BucketAgg, groups []fileGroup) se
 	c.bind(agg.Width.Nanoseconds())
 	c.printf(" AS w, %s, labels_json", line)
 	if agg.IncludeMeta {
-		c.printf(", meta_json")
+		c.printf(", %s", metaCol)
+		if len(metaKeys) > 0 {
+			c.printf(", has_omitted_meta")
+		}
 	}
 	c.printf(" FROM (")
-	distinctNormRelation(&c, sel, groups)
+	distinctNormRelationWithMetaKeys(&c, sel, groups, metaKeys)
 	c.printf(")) GROUP BY 1, 2")
 	if agg.IncludeMeta {
 		c.printf(", 3")
+		if len(metaKeys) > 0 {
+			c.printf(", 4")
+		}
 	}
 	return selectQuery{sql: c.b.String(), args: c.args}
 }
@@ -131,7 +151,7 @@ func (s *source) Aggregate(ctx context.Context, sel plan.Selection, agg plan.Buc
 			yield(plan.Bucket{}, fmt.Errorf("query: aggregate: %w", err))
 			return
 		}
-		rows, err := s.openRows(ctx, sel, func(groups []fileGroup) selectQuery {
+		rows, err := s.openRows(ctx, sel, [][]plan.Matcher{sel.Matchers}, func(groups []fileGroup) selectQuery {
 			return aggregateSQL(sel, agg, groups)
 		})
 		if err != nil {
@@ -142,12 +162,14 @@ func (s *source) Aggregate(ctx context.Context, sel plan.Selection, agg plan.Buc
 			return // nothing listed, or no group matched any row
 		}
 		defer rows.Close()
+		processed, _ := ctx.Value(processedLinesKey{}).(*processedLines)
 		for rows.Next() {
 			b, err := scanBucket(rows, agg)
 			if err != nil {
 				yield(plan.Bucket{}, errors.Join(err, rows.Close()))
 				return
 			}
+			processed.add(b.Count, b.Bytes)
 			if !yield(b, nil) {
 				return
 			}
@@ -170,9 +192,13 @@ func (s *source) Aggregate(ctx context.Context, sel plan.Selection, agg plan.Buc
 func scanBucket(rows *primedRows, agg plan.BucketAgg) (plan.Bucket, error) {
 	var k, count, bytes int64
 	var labelsJSON, metaJSON sql.NullString
+	var hasOmitted bool
 	dest := []any{&k, &labelsJSON}
 	if agg.IncludeMeta {
 		dest = append(dest, &metaJSON)
+		if len(agg.MetaKeys) > 0 {
+			dest = append(dest, &hasOmitted)
+		}
 	}
 	dest = append(dest, &count, &bytes)
 	if err := rows.Scan(dest...); err != nil {
@@ -183,10 +209,11 @@ func scanBucket(rows *primedRows, agg plan.BucketAgg) (plan.Bucket, error) {
 		return plan.Bucket{}, fmt.Errorf("query: scan bucket: decode labels: %w", err)
 	}
 	b := plan.Bucket{
-		Start:  agg.Origin.Add(time.Duration(k) * agg.Width),
-		Labels: logs.FromMap(labels),
-		Count:  count,
-		Bytes:  bytes,
+		Start:          agg.Origin.Add(time.Duration(k) * agg.Width),
+		Labels:         logs.FromMap(labels),
+		HasOmittedMeta: hasOmitted,
+		Count:          count,
+		Bytes:          bytes,
 	}
 	if agg.IncludeMeta {
 		meta, err := decodeMap(metaJSON)

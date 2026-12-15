@@ -1,13 +1,12 @@
 // The SQL implementation of the metaReader contract (PLAN.md §8, part B2c):
 // label names, label values, series, index stats and index volume become one
-// fully aggregated DuckDB statement each, compiled over the same normalized
-// relation the row Source reads (normRelation) and run through the same
-// listing/lease/retry attempt boundary (openRows). Go never scans rows to
-// aggregate them; it only assembles and sorts the preaggregated results.
+// fully aggregated DuckDB statement each. Label discovery reads only labels
+// from overlapping files. Stats and volume read the exact normalized rows.
+// Both use the Source's listing, acquisition and retry boundary (openRows).
 //
 // Approved semantics pinned here (lead/orchestrator review of this package):
 //
-//   - Inclusive index bounds: a row exactly at q.End is matched (Through is
+//   - Inclusive stats and volume bounds: a row exactly at q.End is matched (Through is
 //     End plus one nanosecond, which the µs-ceiling comparison turns into
 //     ts <= End); nanosecond endpoints are exact over the whole-microsecond
 //     stored timestamps.
@@ -73,15 +72,47 @@ type metaSQLReader struct {
 // Close: src's owner's lifetime is its lifetime.
 func newMetadataReader(src *source) metaReader { return metaSQLReader{src: src} }
 
-// LabelNames implements metaReader: the sorted distinct label names of every
-// stream with an entry in q's inclusive window matching q's selectors. The
-// DISTINCT name sort over the normalized relation block-reads every input
-// file before the first row, so openRows' disappearance retry holds.
+// discoveryWindow includes both endpoint milliseconds. Grafana asks for the
+// instant of a log row truncated to milliseconds. A minimum one-minute span
+// also bridges gaps between successive uploads for sparse streams.
+func (q metaQuery) discoveryWindow() metaQuery {
+	if q.End.Before(q.Start) {
+		return q
+	}
+	if span := q.End.Sub(q.Start); span < time.Minute {
+		q.Start = q.Start.Add(-(time.Minute - span) / 2)
+		q.End = q.Start.Add(time.Minute)
+	}
+	q.Start = q.Start.Truncate(time.Millisecond)
+	q.End = q.End.Truncate(time.Millisecond).Add(time.Millisecond - time.Nanosecond)
+	return q
+}
+
+// discoveryRelation reads every matching label set in each overlapping
+// file. Files approximate Loki index chunks. Avoid reading lines and metadata
+// or applying a second, row-level time predicate to index lookups.
+func discoveryRelation(c *compiler, arms [][]plan.Matcher, groups []fileGroup) {
+	for i, g := range groups {
+		if i > 0 {
+			c.printf(" UNION ALL ")
+		}
+		c.printf("SELECT ")
+		c.canonicalLabelsExpr(quoteIdent(schema.ColLabels), g.promoted)
+		c.printf(" AS labels_json")
+		c.parquetFrom(g)
+		if len(arms) > 0 {
+			c.printf(" WHERE ")
+			metaMatchers(c, arms, g)
+		}
+	}
+}
+
+// LabelNames returns distinct names from matching streams in overlapping files.
 func (r metaSQLReader) LabelNames(ctx context.Context, q metaQuery) ([]string, error) {
-	rows, err := r.open(ctx, q, func(groups []fileGroup) selectQuery {
+	rows, err := r.open(ctx, q.discoveryWindow(), func(groups []fileGroup) selectQuery {
 		c := compiler{}
 		c.printf("SELECT DISTINCT name FROM (SELECT unnest(map_keys(%s)) AS name FROM (", metaLabelsMapSQL)
-		metaRelation(&c, q, q.Groups, groups)
+		discoveryRelation(&c, q.Groups, groups)
 		c.printf(")) ORDER BY name")
 		return selectQuery{sql: c.b.String(), args: c.args}
 	})
@@ -103,12 +134,12 @@ func (r metaSQLReader) LabelNames(ctx context.Context, q metaQuery) ([]string, e
 // cannot bind as a VARCHAR is looked up by its bytes, exactly as the label
 // matchers are (see metaMapValueSQL).
 func (r metaSQLReader) LabelValues(ctx context.Context, q metaQuery, name string) ([]string, error) {
-	rows, err := r.open(ctx, q, func(groups []fileGroup) selectQuery {
+	rows, err := r.open(ctx, q.discoveryWindow(), func(groups []fileGroup) selectQuery {
 		c := compiler{}
 		c.printf("SELECT DISTINCT value FROM (SELECT ")
 		metaMapValueSQL(&c, metaLabelsMapSQL, name)
 		c.printf(" AS value FROM (")
-		metaRelation(&c, q, q.Groups, groups)
+		discoveryRelation(&c, q.Groups, groups)
 		c.printf(")) WHERE value IS NOT NULL ORDER BY value")
 		return selectQuery{sql: c.b.String(), args: c.args}
 	})
@@ -129,10 +160,10 @@ func (r metaSQLReader) LabelValues(ctx context.Context, q metaQuery, name string
 // sets, so DISTINCT deduplicates exactly the sets, never raw rows; the sort
 // runs in Go on logs.Labels' canonical form, which is Loki's ordering key.
 func (r metaSQLReader) Series(ctx context.Context, q metaQuery) ([]logs.Labels, error) {
-	rows, err := r.open(ctx, q, func(groups []fileGroup) selectQuery {
+	rows, err := r.open(ctx, q.discoveryWindow(), func(groups []fileGroup) selectQuery {
 		c := compiler{}
 		c.printf("SELECT DISTINCT labels_json FROM (")
-		metaRelation(&c, q, q.Groups, groups)
+		discoveryRelation(&c, q.Groups, groups)
 		c.printf(") ORDER BY labels_json")
 		return selectQuery{sql: c.b.String(), args: c.args}
 	})
@@ -459,40 +490,17 @@ func metaVolumeSQL(req metaVolumeRequest, grid volumeGrid, shape volumeShape, gr
 	return selectQuery{sql: c.b.String(), args: c.args}
 }
 
-// open runs one metadata statement through the shared attempt boundary with
-// q's listing selection and compile closure.
+// open runs one metadata statement through the shared attempt boundary. The
+// listing covers the tenant and the inclusive-end window and prunes a file only
+// when no selector group can match it; without groups it keeps every file. It
+// leaves exact matcher evaluation to the compiled statement.
 func (r metaSQLReader) open(ctx context.Context, q metaQuery, compile func([]fileGroup) selectQuery) (*primedRows, error) {
-	return r.src.openRows(ctx, metaListingSelection(r.src.streamLabels, q), compile)
-}
-
-// metaListingSelection builds the Selection openRows lists files with: the
-// tenant and the inclusive-end window always, and matchers only where they
-// let the listing prune by proven stream, exactly as Select's listing does.
-// A sole selector group prunes with its own matchers; several OR-combined
-// groups prove a stream only when every group forces the same dataset, and a
-// selector-free query prunes by tenant and time alone. The listing choice is
-// deliberately separate from the row filters (metaRelation): listing
-// matchers never filter rows, and the SQL predicates re-check every matcher
-// exactly, so a wider listing only reads more files, never answers wrong.
-func metaListingSelection(streamLabels []string, q metaQuery) plan.Selection {
 	sel := plan.Selection{Tenant: q.Tenant, From: q.Start, Through: metaThrough(q.End)}
-	if len(q.Groups) == 0 {
-		return sel
+	arms := q.Groups
+	if len(arms) == 0 {
+		arms = [][]plan.Matcher{nil}
 	}
-	if len(q.Groups) > 1 {
-		stream, ok := deriveStream(streamLabels, q.Groups[0])
-		if !ok {
-			return sel
-		}
-		for _, g := range q.Groups[1:] {
-			s, ok := deriveStream(streamLabels, g)
-			if !ok || s != stream {
-				return sel
-			}
-		}
-	}
-	sel.Matchers = q.Groups[0]
-	return sel
+	return r.src.openRows(ctx, sel, arms, compile)
 }
 
 // metaRelation compiles q's normalized relation over groups into c. With at
@@ -506,7 +514,7 @@ func metaListingSelection(streamLabels []string, q metaQuery) plan.Selection {
 // duplication. Identity DISTINCT runs inside that relation, before this
 // projection drops meta_json, so rows differing only in metadata stay separate
 // for stats and volume while an overlapping arm cannot multiply an exact row.
-// matcherGroups is q.Groups for every read endpoint; volume passes its
+// Stats passes q.Groups and volume passes its
 // effective arms (selector matchers plus target presence matchers) so presence
 // applies per OR arm exactly as Loki adds it.
 func metaRelation(c *compiler, q metaQuery, matcherGroups [][]plan.Matcher, groups []fileGroup) {
@@ -522,6 +530,10 @@ func metaRelation(c *compiler, q metaQuery, matcherGroups [][]plan.Matcher, grou
 		quoteIdent(schema.ColTS), quoteIdent(schema.ColLine), metaLabelsMapSQL, quoteIdent(schema.ColLabels))
 	distinctNormRelation(c, plan.Selection{Tenant: q.Tenant, From: q.Start, Through: metaThrough(q.End)}, groups)
 	c.printf(") WHERE ")
+	metaMatchers(c, matcherGroups, fileGroup{})
+}
+
+func metaMatchers(c *compiler, matcherGroups [][]plan.Matcher, g fileGroup) {
 	for gi, ms := range matcherGroups {
 		if gi > 0 {
 			c.printf(" OR ")
@@ -534,7 +546,7 @@ func metaRelation(c *compiler, q metaQuery, matcherGroups [][]plan.Matcher, grou
 				if mi > 0 {
 					c.printf(" AND ")
 				}
-				c.matcherPred(m, fileGroup{})
+				c.matcherPred(m, g)
 			}
 		}
 		c.printf(")")

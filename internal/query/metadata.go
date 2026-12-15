@@ -100,12 +100,13 @@ type metaVolumeEntry struct {
 // to the querier role; the DuckDB implementation shares file listing, leases,
 // SQL predicates and retry behavior with the row Source, and never scans rows
 // into Go to aggregate them. LabelNames, LabelValues and Series return sorted
-// distinct results; an inverted time range yields empty results, not an
+// distinct results from files overlapping the discovery window.
+// An inverted time range yields empty results, not an
 // error. Errors wrapping plan.ErrBadQuery or plan.ErrUnsupported are the
 // client's fault; anything else fails the request.
 type metaReader interface {
 	// LabelNames returns the sorted distinct label names of every stream
-	// with an entry in [Start, End] matching Groups.
+	// matching Groups in those files.
 	LabelNames(ctx context.Context, q metaQuery) ([]string, error)
 	// LabelValues returns the sorted distinct values of name across the
 	// matching streams.

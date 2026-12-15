@@ -101,8 +101,8 @@ func metaAggregateSelection() plan.Selection {
 // starts with seconds plus nanoseconds so far or sub-µs starts cannot wrap
 // or hide.
 func metaBucketKey(b plan.Bucket) string {
-	return fmt.Sprintf("%d.%09d|%s|%s|%d|%d", b.Start.Unix(), b.Start.Nanosecond(),
-		b.Labels.String(), b.Meta.String(), b.Count, b.Bytes)
+	return fmt.Sprintf("%d.%09d|%s|%s|%t|%d|%d", b.Start.Unix(), b.Start.Nanosecond(),
+		b.Labels.String(), b.Meta.String(), b.HasOmittedMeta, b.Count, b.Bytes)
 }
 
 // sortedMeta reports whether ls is strictly sorted by label name.
@@ -371,4 +371,99 @@ func TestAggregateMetaIdentity(t *testing.T) {
 			t.Errorf("disabled aggregation returned Meta %s, want nil", got[0].Meta)
 		}
 	})
+
+	t.Run("with-meta-keys-region", func(t *testing.T) {
+		// Collapses distinct trace_id values (t1, t2) sharing region=r1 into
+		// one bucket (omitted=true), keeps empty-value trace_id="" separate
+		// (omitted=true) from absent/empty-map (omitted=false).
+		agg := plan.BucketAgg{Width: time.Minute, Origin: base, IncludeMeta: true, MetaKeys: []string{"region"}}
+		got := compare(t, agg)
+		if len(got) != 3 {
+			t.Fatalf("%d buckets, want 3 ({region=r1}/omitted, {}/omitted, {}/no-omitted): %v", len(got), keys(got))
+		}
+		for _, b := range got {
+			if !sortedMeta(b.Meta) {
+				t.Errorf("bucket metadata is not sorted: %s", b.Meta)
+			}
+		}
+	})
+
+	t.Run("with-meta-keys-trace-id", func(t *testing.T) {
+		// Preserves present empty value trace_id="" distinct from absent/empty map.
+		agg := plan.BucketAgg{Width: time.Minute, Origin: base, IncludeMeta: true, MetaKeys: []string{"trace_id", "trace_id"}}
+		got := compare(t, agg)
+		if len(got) != 4 {
+			t.Fatalf("%d buckets, want 4 (t1, t2, empty-value, empty-set): %v", len(got), keys(got))
+		}
+	})
+
+	t.Run("with-meta-keys-absent", func(t *testing.T) {
+		// Absent key splits the 2 no-metadata rows (HasOmittedMeta=false) from
+		// the 5 metadata-bearing rows (HasOmittedMeta=true).
+		agg := plan.BucketAgg{Width: time.Minute, Origin: base, IncludeMeta: true, MetaKeys: []string{"nonexistent"}}
+		got := compare(t, agg)
+		if len(got) != 2 || got[0].Count+got[1].Count != 7 {
+			t.Fatalf("absent MetaKeys = %v, want 2 buckets totaling 7", keys(got))
+		}
+	})
+
+	t.Run("with-meta-keys-dedup-preserves-distinct-dropped-meta", func(t *testing.T) {
+		// Two rows with identical TS/labels/line but different unprojected
+		// trace_id remain distinct rows and both count in the projected bucket.
+		lbls := logs.FromMap(map[string]string{"service_name": "s", "level": "info"})
+		files := []plantest.File{{
+			Tenant: tenant.Default,
+			Stream: "s",
+			Rows: []plan.Row{
+				{TS: base, Labels: lbls, Meta: logs.FromMap(map[string]string{"region": "r1", "trace_id": "t1"}), Line: "same"},
+				{TS: base, Labels: lbls, Meta: logs.FromMap(map[string]string{"region": "r1", "trace_id": "t2"}), Line: "same"},
+				{TS: base, Labels: lbls, Meta: logs.FromMap(map[string]string{"region": "r1", "trace_id": "t2"}), Line: "same"},
+			},
+		}}
+		dedupEnv := openSourceEnv(t, files, defaultStreamLabels)
+		dedupRef := plan.NewMemSource()
+		for _, f := range files {
+			dedupRef.Add(f.Tenant, f.Rows...)
+		}
+		agg := plan.BucketAgg{Width: time.Minute, Origin: base, IncludeMeta: true, MetaKeys: []string{"region"}}
+		got, err := collectBuckets(dedupEnv.source.Aggregate(t.Context(), sel, agg))
+		if err != nil {
+			t.Fatalf("duckdb Aggregate: %v", err)
+		}
+		want, err := collectBuckets(dedupRef.Aggregate(t.Context(), sel, agg))
+		if err != nil {
+			t.Fatalf("reference Aggregate: %v", err)
+		}
+		if len(got) != 1 || len(want) != 1 || got[0].Count != 2 || got[0].Meta.String() != `{region="r1"}` {
+			t.Fatalf("got = %v, want = %v (expected 1 bucket with count 2)", keys(got), keys(want))
+		}
+	})
+}
+
+func TestAggregateMetaKeysSQLBranch(t *testing.T) {
+	physical, _ := metaAggregateFixtures()
+	env := openSourceEnv(t, physical, defaultStreamLabels)
+	paths := make([]string, len(env.files))
+	for i, f := range env.files {
+		paths[i] = env.path(f.Key)
+	}
+	groups := groupFiles(env.files, paths)
+	sel := metaAggregateSelection()
+	base := plantest.T0
+
+	proj := aggregateSQL(sel, plan.BucketAgg{
+		Width:       time.Minute,
+		Origin:      base,
+		IncludeMeta: true,
+		MetaKeys:    []string{"zone", "region", "zone"},
+	}, groups)
+	if !strings.HasSuffix(proj.sql, ")) GROUP BY 1, 2, 3, 4") {
+		t.Errorf("projected statement does not end with GROUP BY 1, 2, 3, 4: %s", proj.sql)
+	}
+	if !strings.Contains(proj.sql, "labels_json, group_meta_json, has_omitted_meta, count(*)") {
+		t.Errorf("projected statement does not select group_meta_json and has_omitted_meta: %s", proj.sql)
+	}
+	if !strings.Contains(proj.sql, "AS group_meta_json") || !strings.Contains(proj.sql, "AS has_omitted_meta") {
+		t.Errorf("projected statement does not alias group_meta_json/has_omitted_meta: %s", proj.sql)
+	}
 }

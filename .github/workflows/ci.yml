@@ -41,7 +41,7 @@ jobs:
       - run: npm run docs:build
 
   plugin:
-    name: Grafana plugin
+    name: Grafana plugins
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -57,12 +57,13 @@ jobs:
           CGO_ENABLED: '0'
       # The frontend runs in the plugin's pinned Node container (docker on the runner): npm ci,
       # typecheck, unit tests, lint and the production build, then the five backends and the zip.
-      - name: Frontend checks and the plugin zip
+      - name: Frontend checks and plugin zips
         run: make plugin-dist VERSION="ci-${GITHUB_SHA::12}" PLUGIN_FRONTEND_FLAGS=--check
       - uses: actions/upload-artifact@v7
         with:
-          name: parkana-sql-datasource
+          name: parkana-grafana-plugins
           path: |
             dist/parkana-sql-datasource-*.zip
+            dist/parkana-apm-app-*.zip
             dist/SHA256SUMS
           if-no-files-found: error
