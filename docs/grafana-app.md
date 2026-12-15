@@ -53,7 +53,7 @@ range to stop at the estimated upload cutoff.
    Choose a label or metadata value to include or exclude it, review the
    changed filters and run the query again.
 
-![The light Logs view shows payments errors containing timeout, the JSON for order 728 and six related events](public/app-filter.png)
+![The Logs view shows payments errors containing timeout, the JSON for order 728 and six related events](public/app-filter.png)
 
 The list shows up to the newest 150 matches. Narrow the time range to
 find older lines. For JSON and logfmt the reader can show the message
